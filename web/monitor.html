@@ -51,7 +51,12 @@
       </header>
 
       <div class="page-content">
-        <div class="page-head">
+        <nav class="tabs" aria-label="Bagian dashboard">
+          <a class="tab" href="#stok" data-tab="stok">Stok</a>
+          <a class="tab" href="#pesanan" data-tab="pesanan">Pesanan <span class="tab-count" id="pendingCount" hidden></span></a>
+        </nav>
+
+        <div class="page-head" data-panel="stok">
           <div>
             <h2>Ringkasan gudang</h2>
             <p>Perubahan di sini langsung dipakai bot Telegram dan pencarian RAG.</p>
@@ -61,7 +66,7 @@
           </div>
         </div>
 
-        <div class="summary">
+        <div class="summary" data-panel="stok">
           <div class="stat">
             <div class="stat-label">Total SKU</div>
             <div class="stat-value" id="statModels">-</div>
@@ -84,7 +89,7 @@
           </div>
         </div>
 
-        <div class="grid-2">
+        <div class="grid-2" data-panel="stok">
           <section class="card">
             <div class="card-head">
               <h3>Stok Terendah</h3>
@@ -102,15 +107,18 @@
           </section>
         </div>
 
-        <section class="card">
+        <section class="card" data-panel="pesanan" hidden>
           <div class="card-head">
             <h3>Pesanan Masuk</h3>
-            <span class="hint">30 pesanan terakhir · data pengiriman pembeli</span>
+            <div class="tabs tabs-sm" id="orderFilter">
+              <button class="tab" type="button" data-filter="pending">Menunggu</button>
+              <button class="tab" type="button" data-filter="all">Semua</button>
+            </div>
           </div>
           <div class="history orders-list" id="orders"></div>
         </section>
 
-        <section class="card">
+        <section class="card" data-panel="stok">
           <div class="card-head">
             <h3>Admin Telegram</h3>
             <button class="btn btn-primary btn-sm" type="button" id="inviteBtn">Buat kode admin</button>
@@ -119,7 +127,7 @@
           <div class="history" id="tgAdmins"></div>
         </section>
 
-        <section class="card">
+        <section class="card" data-panel="stok">
           <div class="toolbar">
             <div class="search-wrap">
               <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
@@ -234,7 +242,7 @@
       var API_BASE = FlazzUI.apiBase;
       var SAME_ORIGIN = !API_BASE;
       var AUTH_KEY = 'flazz-admin-auth';
-      var state = { items: [], summary: null, history: [], orders: [], source: 'seed', query: '', filter: 'all', busy: false, auth: '' };
+      var state = { items: [], summary: null, history: [], orders: [], orderFilter: 'pending', source: 'seed', query: '', filter: 'all', busy: false, auth: '' };
 
       var stockRows = document.getElementById('stockRows');
       var stockDialog = document.getElementById('stockDialog');
@@ -420,11 +428,19 @@
 
       function renderOrders() {
         var element = document.getElementById('orders');
-        if (!state.orders.length) {
-          element.innerHTML = '<div class="history-empty">Belum ada pesanan.</div>';
+        var pending = state.orders.filter(function (o) { return o.status === 'pending'; });
+        var badge = document.getElementById('pendingCount');
+        badge.textContent = pending.length;
+        badge.hidden = !pending.length;
+        document.querySelectorAll('#orderFilter [data-filter]').forEach(function (b) {
+          b.classList.toggle('active', b.getAttribute('data-filter') === state.orderFilter);
+        });
+        var list = state.orderFilter === 'pending' ? pending : state.orders;
+        if (!list.length) {
+          element.innerHTML = '<div class="history-empty">' + (state.orderFilter === 'pending' ? 'Tidak ada pesanan yang menunggu.' : 'Belum ada pesanan.') + '</div>';
           return;
         }
-        element.innerHTML = state.orders.map(function (o) {
+        element.innerHTML = list.map(function (o) {
           var buyer = o.customer_name || o.actor || '-';
           return '<div class="history-item order-item">' +
             '<div class="history-model">' + esc(o.id) + ' · ' + esc(o.product_motif) + ' · ' + esc(o.model) + ' ×' + fmtNumber(o.quantity) + '</div>' +
@@ -471,7 +487,7 @@
           var results = await Promise.all([
             api('/api/stocks'),
             api('/api/stocks/history?limit=30'),
-            api('/api/orders?limit=30').catch(function () { return { items: [] }; }),
+            api('/api/orders?limit=100').catch(function () { return { items: [] }; }),
             api('/api/telegram-admins').catch(function () { return { fixed: [], items: [] }; })
           ]);
           state.tgAdmins = results[3];
@@ -574,6 +590,25 @@
         addDialog.showModal();
         setTimeout(function () { document.getElementById('newModelInput').focus(); }, 30);
       }
+
+      function showTab() {
+        var tab = location.hash === '#pesanan' ? 'pesanan' : 'stok';
+        document.querySelectorAll('[data-panel]').forEach(function (el) { el.hidden = el.getAttribute('data-panel') !== tab; });
+        document.querySelectorAll('.tabs [data-tab]').forEach(function (el) {
+          var on = el.getAttribute('data-tab') === tab;
+          el.classList.toggle('active', on);
+          if (on) el.setAttribute('aria-current', 'page'); else el.removeAttribute('aria-current');
+        });
+      }
+      window.addEventListener('hashchange', showTab);
+      showTab();
+
+      document.getElementById('orderFilter').addEventListener('click', function (event) {
+        var button = event.target.closest('[data-filter]');
+        if (!button) return;
+        state.orderFilter = button.getAttribute('data-filter');
+        renderOrders();
+      });
 
       document.getElementById('orders').addEventListener('click', async function (event) {
         var button = event.target.closest('button[data-order-action]');

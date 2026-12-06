@@ -3963,3 +3963,48 @@ body:not(.shop) .sidebar-link:hover {
     height: 32px;
   }
 }
+
+/* Monitor tabs: Stok | Pesanan */
+.tabs {
+  display: inline-flex;
+  gap: 4px;
+  padding: 4px;
+  align-self: flex-start;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
+}
+
+.tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 7px 14px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-2);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  text-decoration: none;
+  cursor: pointer;
+  transition: background 0.16s ease, color 0.16s ease;
+}
+
+.tab:hover { color: var(--text); background: var(--surface-2); }
+.tab.active { color: var(--text); background: var(--surface-3); }
+.tab:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.tabs-sm { padding: 3px; }
+.tabs-sm .tab { padding: 5px 10px; font-size: 12px; }
+
+.tab-count {
+  min-width: 20px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: var(--amber);
+  color: #1a1300;
+  font-size: 11px;
+  font-weight: 800;
+  text-align: center;
+}

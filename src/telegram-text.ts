@@ -538,7 +538,8 @@ export function webOrderAdminMessage(order: ProductOrder, stockItem: StockItem):
     `• Tipe HP: <b>${escapeHtml(order.model)}</b> × ${order.quantity}\n` +
     `• Stok saat ini: ${stockItem.total_stock} unit\n` +
     buyerLines(order) +
-    `\nStok baru dipotong setelah kamu tekan <b>Setujui</b>.`
+    `\nStok baru dipotong setelah kamu tekan <b>Setujui</b>.\n` +
+    `Semua pesanan: https://rag-tele.vercel.app/monitor#pesanan`
   );
 }
 
