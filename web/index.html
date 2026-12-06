@@ -698,7 +698,7 @@
             '<div class="receipt-card">' +
               '<div class="receipt-head">' +
                 '<span class="receipt-check" aria-hidden="true">' + FlazzUI.icon('check', 18) + '</span>' +
-                '<div><strong>Pesanan berhasil dibuat</strong><span>ID <code>' + FlazzUI.escapeHtml(ord.id) + '</code></span></div>' +
+                '<div><strong>Pesanan terkirim</strong><span>ID <code>' + FlazzUI.escapeHtml(ord.id) + '</code></span></div>' +
               '</div>' +
               '<div class="receipt-product">' +
                 productThumb(cover, ord.product_motif, 'order-thumb') +
@@ -709,7 +709,7 @@
                 '<b class="receipt-qty">×' + FlazzUI.formatNumber(ord.quantity) + '</b>' +
               '</div>' +
               '<div class="receipt-lines">' +
-                '<div class="receipt-line"><span>Sisa stok ' + FlazzUI.escapeHtml(ord.model) + '</span><b>' + FlazzUI.formatNumber(item.total_stock) + ' pcs</b></div>' +
+                '<div class="receipt-line"><span>Status</span><b>Menunggu konfirmasi admin</b></div>' +
                 buyerHtml +
                 noteHtml +
               '</div>' +
@@ -899,10 +899,10 @@
           var ord = data.order;
           var item = data.item;
           appendReceipt(ord, item, activeOrderSelection.cover || '');
-          FlazzUI.toast('Pesanan ' + ord.id + ' berhasil dibuat.', 'success');
+          FlazzUI.toast('Pesanan ' + ord.id + ' terkirim, menunggu konfirmasi admin.', 'success');
           conversation.push({
             role: 'assistant',
-            content: 'Pesanan ' + ord.id + ' (' + ord.product_motif + ' - ' + ord.model + ' x' + ord.quantity + ') dikonfirmasi. Sisa stok: ' + item.total_stock + ' unit.'
+            content: 'Pesanan ' + ord.id + ' (' + ord.product_motif + ' - ' + ord.model + ' x' + ord.quantity + ') sudah dikirim dan menunggu konfirmasi admin.'
           });
         } catch (err) {
           orderError.textContent = 'Koneksi terputus. Coba lagi sebentar.';

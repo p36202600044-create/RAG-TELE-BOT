@@ -30,7 +30,8 @@ export class TelegramBot {
     const payload: Record<string, any> = {
       chat_id: chatId,
       text: text,
-      parse_mode: options.parse_mode ?? "HTML",
+      // An explicit `parse_mode: undefined` (the plain-text retry below) must stay plain.
+      parse_mode: "parse_mode" in options ? options.parse_mode : "HTML",
       reply_to_message_id: options.reply_to_message_id,
       disable_web_page_preview: options.disable_web_page_preview ?? false,
     };
@@ -221,6 +222,21 @@ export class TelegramBot {
     } catch (err) {
       console.error("Telegram answerCallbackQuery error:", err);
       return null;
+    }
+  }
+
+  /**
+   * Delete a message (used to wipe admin invite codes from the chat history)
+   */
+  async deleteMessage(chatId: number | string, messageId: number): Promise<void> {
+    try {
+      await fetch(`${this.baseUrl}/deleteMessage`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ chat_id: chatId, message_id: messageId }),
+      });
+    } catch (err) {
+      console.warn("Telegram deleteMessage error:", err);
     }
   }
 

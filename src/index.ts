@@ -8,6 +8,16 @@ import {
 } from "./types";
 import { TelegramBot } from "./telegram";
 import {
+  adminChatIds,
+  createAdminInvite,
+  envAdminIds,
+  isTelegramAdmin,
+  listDbAdmins,
+  MAX_FAILS_GLOBAL,
+  redeemAdminInvite,
+  removeDbAdmin,
+} from "./tg-admin";
+import {
   processRagQuery,
   getAllRagDocuments,
   syncStockVectors,
@@ -33,6 +43,10 @@ import {
   orderConfirmationKeyboard,
   orderConfirmedReceiptMessage,
   orderCancelledMessage,
+  webOrderAdminMessage,
+  webOrderAdminKeyboard,
+  lowStockAlertMessage,
+  restockKeyboard,
   escapeHtml,
 } from "./telegram-text";
 import {
@@ -40,7 +54,6 @@ import {
   addStockModel,
   cancelOrder,
   confirmOrderAndDeductStock,
-  createAndConfirmOrder,
   createPendingOrder,
   ensureStockDb,
   getOrder,
@@ -166,17 +179,45 @@ function telegramActorName(from?: TelegramUser): string {
   return `tg:${full || "user"} (${from.id})`.slice(0, 80);
 }
 
-function isTelegramAdmin(from: TelegramUser | undefined, env: Env): boolean {
-  const raw = (env.TELEGRAM_ADMIN_IDS || "").trim();
-  if (!raw) return true;
-  if (!from) return false;
-  const allowed = new Set(
-    raw
-      .split(/[\s,;]+/)
-      .map((id) => id.trim())
-      .filter(Boolean)
+// Web orders carry buyer data and deduct stock on approval: only listed admins may act on them.
+// Telegram orders: only the chat that created them, or an admin.
+async function canActOnOrder(
+  env: Env,
+  orderId: string,
+  from: TelegramUser | undefined,
+  chatId: number | string
+): Promise<boolean> {
+  if (await isTelegramAdmin(from, env)) return true;
+  const order = await getOrder(env, orderId);
+  if (!order) return true; // later steps answer "not found"
+  return order.channel === "telegram" && order.chat_id === String(chatId);
+}
+
+// B: tell every admin when a model drops to "almost out" (<=5) or to 0.
+function notifyLowStockInBackground(
+  ctx: ExecutionContext,
+  env: Env,
+  model: string,
+  previous: number,
+  current: number
+): void {
+  const crossed = (previous > 5 && current <= 5) || (previous > 0 && current === 0);
+  if (!crossed || !env.TELEGRAM_BOT_TOKEN) return;
+  const bot = new TelegramBot(env.TELEGRAM_BOT_TOKEN);
+  ctx.waitUntil(
+    adminChatIds(env)
+      .then((ids) =>
+        Promise.all(
+          ids.map((id) =>
+            bot.sendMessage(id, lowStockAlertMessage(model, current), {
+              parse_mode: "HTML",
+              reply_markup: restockKeyboard(model),
+            })
+          )
+        )
+      )
+      .catch((e) => console.warn("Low stock notify failed:", e))
   );
-  return allowed.has(String(from.id));
 }
 
 function getOrderSelectableModels(
@@ -264,12 +305,13 @@ export default {
 
     // 2. Telegram Webhook Endpoint (POST /webhook)
     if (url.pathname === "/webhook" && request.method === "POST") {
-      // Validate Telegram secret token if configured
-      if (env.TELEGRAM_SECRET_TOKEN) {
-        const receivedSecret = request.headers.get("X-Telegram-Bot-Api-Secret-Token");
-        if (receivedSecret !== env.TELEGRAM_SECRET_TOKEN) {
-          return new Response("Unauthorized", { status: 403 });
-        }
+      // Without the secret anyone could POST a fake update with an admin's user id.
+      if (!env.TELEGRAM_SECRET_TOKEN) {
+        console.error("TELEGRAM_SECRET_TOKEN is not configured");
+        return new Response("Webhook secret missing", { status: 503 });
+      }
+      if (request.headers.get("X-Telegram-Bot-Api-Secret-Token") !== env.TELEGRAM_SECRET_TOKEN) {
+        return new Response("Unauthorized", { status: 403 });
       }
 
       if (!env.TELEGRAM_BOT_TOKEN) {
@@ -290,7 +332,7 @@ export default {
 
           // Quick stock adjust: sa:<delta>:<model>
           if (data.startsWith("sa:")) {
-            if (!isTelegramAdmin(cq.from, env)) {
+            if (!(await isTelegramAdmin(cq.from, env))) {
               await bot.answerCallbackQuery(
                 cq.id,
                 `Akses ubah stok khusus admin (ID Anda: ${cq.from.id}).`,
@@ -319,6 +361,7 @@ export default {
                 return new Response("OK");
               }
               syncVectorsInBackground(ctx, env, model);
+              if (res.mutation) notifyLowStockInBackground(ctx, env, model, res.mutation.previous_stock, res.item.total_stock);
               const deltaStr = delta > 0 ? `+${delta}` : String(delta);
               await bot.answerCallbackQuery(
                 cq.id,
@@ -528,12 +571,17 @@ export default {
           // Confirm order & deduct stock: ok:<orderId>
           if (data.startsWith("ok:")) {
             const orderId = data.slice(3);
+            if (!(await canActOnOrder(env, orderId, cq.from, chatId))) {
+              await bot.answerCallbackQuery(cq.id, "Pesanan ini hanya bisa diproses pemesan atau admin.", true);
+              return new Response("OK");
+            }
             const res = await confirmOrderAndDeductStock(env, orderId, { actor });
             if (!res.ok) {
               await bot.answerCallbackQuery(cq.id, res.error, true);
               return new Response("OK");
             }
             syncVectorsInBackground(ctx, env, res.item.model);
+            notifyLowStockInBackground(ctx, env, res.item.model, res.mutation.previous_stock, res.item.total_stock);
             await bot.answerCallbackQuery(
               cq.id,
               `Terkonfirmasi! Stok ${res.item.model} tersisa ${res.item.total_stock} unit.`
@@ -550,7 +598,15 @@ export default {
           // Cancel order: no:<orderId>
           if (data.startsWith("no:")) {
             const orderId = data.slice(3);
+            if (!(await canActOnOrder(env, orderId, cq.from, chatId))) {
+              await bot.answerCallbackQuery(cq.id, "Pesanan ini hanya bisa diproses pemesan atau admin.", true);
+              return new Response("OK");
+            }
             const cancelled = await cancelOrder(env, orderId);
+            if (cancelled && cancelled.status !== "cancelled") {
+              await bot.answerCallbackQuery(cq.id, `Pesanan sudah ${cancelled.status}, tidak bisa dibatalkan.`, true);
+              return new Response("OK");
+            }
             await bot.answerCallbackQuery(cq.id, "Pesanan dibatalkan.");
             if (cancelled) {
               await editOrReplyMessage(
@@ -580,6 +636,64 @@ export default {
           let query = rawQuery;
 
           // Handle Telegram Slash Commands
+          // A: become a Telegram admin with a one-time code from the admin page.
+          if (command === "/admin") {
+            ctx.waitUntil(bot.deleteMessage(chatId, message.message_id));
+            if (message.chat.type !== "private" || !message.from) {
+              await bot.sendMessage(chatId, "Kode admin hanya bisa dipakai di chat pribadi dengan bot.");
+              return new Response("OK");
+            }
+            if (await isTelegramAdmin(message.from, env)) {
+              await bot.sendMessage(chatId, "Kamu sudah terdaftar sebagai admin.");
+              return new Response("OK");
+            }
+            if (!commandArgs) {
+              await bot.sendMessage(
+                chatId,
+                "Kirim <code>/admin KODE</code>. Kode dibuat di halaman admin (Admin Telegram → Buat kode), berlaku 10 menit, sekali pakai.",
+                { parse_mode: "HTML" }
+              );
+              return new Response("OK");
+            }
+            const res = await redeemAdminInvite(env, message.from, commandArgs);
+            if (res.ok) {
+              await bot.sendMessage(
+                chatId,
+                "✅ <b>Akses admin aktif.</b>\nKamu sekarang bisa /tambah, /kurang, /setstok, menyetujui pesanan web, dan menerima notifikasi stok menipis.",
+                { parse_mode: "HTML" }
+              );
+              const others = (await adminChatIds(env)).filter((id) => id !== String(message.from!.id));
+              ctx.waitUntil(
+                Promise.all(
+                  others.map((id) =>
+                    bot.sendMessage(id, `ℹ️ Admin baru ditambahkan: ${escapeHtml(telegramActorName(message.from))}`, { parse_mode: "HTML" })
+                  )
+                )
+              );
+              return new Response("OK");
+            }
+            const reply =
+              res.reason === "locked"
+                ? "⛔ Terlalu banyak percobaan gagal. Akun ini dikunci 1 jam."
+                : res.reason === "closed"
+                ? "⛔ Login admin sedang ditutup sementara karena banyak percobaan gagal. Coba lagi nanti."
+                : res.failsLeft > 0
+                ? `Kode salah atau kedaluwarsa. Sisa percobaan: ${res.failsLeft}.`
+                : "⛔ Kode salah. Akun ini dikunci 1 jam.";
+            await bot.sendMessage(chatId, reply);
+            if (res.justClosed) {
+              const ids = await adminChatIds(env);
+              ctx.waitUntil(
+                Promise.all(
+                  ids.map((id) =>
+                    bot.sendMessage(id, `🚨 ${MAX_FAILS_GLOBAL} percobaan kode admin gagal dalam 1 jam. Login admin bot ditutup sementara.`)
+                  )
+                )
+              );
+            }
+            return new Response("OK");
+          }
+
           if (command === "/start") {
             await bot.sendMessage(chatId, welcomeMessage(), { parse_mode: "HTML" });
             return new Response("OK");
@@ -625,7 +739,7 @@ export default {
             (command === "/stok" || command === "/stock") && /^[+-]\d+\s+/.test(commandArgs);
 
           if (isAddCmd || isSubCmd || isSetCmd || isShorthandStockDelta) {
-            if (!isTelegramAdmin(message.from, env)) {
+            if (!(await isTelegramAdmin(message.from, env))) {
               await bot.sendMessage(
                 chatId,
                 `<b>Akses ditolak</b>\nPerubahan stok langsung hanya untuk admin terdaftar (ID Telegram Anda: <code>${message.from?.id ?? "-"}</code>).`,
@@ -690,6 +804,7 @@ export default {
               }
 
               syncVectorsInBackground(ctx, env, parsed.model);
+              if (res.mutation) notifyLowStockInBackground(ctx, env, parsed.model, res.mutation.previous_stock, res.item.total_stock);
               const prevStock = res.mutation
                 ? res.mutation.previous_stock
                 : res.item.total_stock;
@@ -823,6 +938,10 @@ export default {
               );
               return new Response("OK");
             }
+            if (!(await canActOnOrder(env, orderId, message.from, chatId))) {
+              await bot.sendMessage(chatId, "Pesanan ini hanya bisa dikonfirmasi pemesan atau admin.");
+              return new Response("OK");
+            }
             const res = await confirmOrderAndDeductStock(env, orderId, { actor });
             if (!res.ok) {
               await bot.sendMessage(
@@ -833,6 +952,7 @@ export default {
               return new Response("OK");
             }
             syncVectorsInBackground(ctx, env, res.item.model);
+            notifyLowStockInBackground(ctx, env, res.item.model, res.mutation.previous_stock, res.item.total_stock);
             await bot.sendMessage(
               chatId,
               orderConfirmedReceiptMessage(res.order, res.item),
@@ -852,6 +972,10 @@ export default {
               );
               return new Response("OK");
             }
+            if (!(await canActOnOrder(env, orderId, message.from, chatId))) {
+              await bot.sendMessage(chatId, "Pesanan ini hanya bisa dibatalkan pemesan atau admin.");
+              return new Response("OK");
+            }
             const cancelled = await cancelOrder(env, orderId);
             if (!cancelled) {
               await bot.sendMessage(
@@ -859,6 +983,10 @@ export default {
                 `Pesanan <code>${escapeHtml(orderId)}</code> tidak ditemukan.`,
                 { parse_mode: "HTML" }
               );
+              return new Response("OK");
+            }
+            if (cancelled.status !== "cancelled") {
+              await bot.sendMessage(chatId, `Pesanan ${cancelled.id} sudah ${cancelled.status}, tidak bisa dibatalkan.`);
               return new Response("OK");
             }
             await bot.sendMessage(chatId, orderCancelledMessage(cancelled), {
@@ -1138,6 +1266,9 @@ export default {
         });
 
         if (!result) return json({ error: "Tipe iPhone tidak ditemukan." }, 404);
+        if (result.mutation) {
+          notifyLowStockInBackground(ctx, env, model, result.mutation.previous_stock, result.item.total_stock);
+        }
 
         let vectorSynced = false;
         try {
@@ -1238,7 +1369,16 @@ export default {
           return json({ ok: false, error: "Isi alamat pengiriman lengkap (jalan, kota, kode pos)." }, 400);
         }
 
-        const result = await createAndConfirmOrder(env, {
+        const stockItem = stockMap[resolved.model];
+        if (!stockItem || stockItem.total_stock < quantity) {
+          return json(
+            { ok: false, error: `Stok ${resolved.model} tidak mencukupi (tersisa ${stockItem?.total_stock ?? 0} unit).` },
+            409
+          );
+        }
+
+        // Web orders wait for admin approval; stock is deducted only on approve.
+        const order = await createPendingOrder(env, {
           channel: "web",
           actor: `web:${customerName}`,
           customerName,
@@ -1253,28 +1393,48 @@ export default {
           note,
         });
 
-        if (!result.ok) {
-          const status = /tidak mencukupi|tidak ditemukan/i.test(result.error) ? 409 : 400;
-          return json({ ok: false, error: result.error }, status);
+        const adminIds = await adminChatIds(env);
+        if (env.TELEGRAM_BOT_TOKEN && adminIds.length > 0) {
+          const bot = new TelegramBot(env.TELEGRAM_BOT_TOKEN);
+          const text = webOrderAdminMessage(order, stockItem);
+          const keyboard = webOrderAdminKeyboard(order);
+          ctx.waitUntil(
+            Promise.all(
+              adminIds.map((id) =>
+                bot.sendMessage(id, text, { parse_mode: "HTML", reply_markup: keyboard }).catch((e) =>
+                  console.warn("Admin order notify failed:", id, e)
+                )
+              )
+            )
+          );
         }
 
-        let vectorSynced = false;
-        try {
-          const freshStockMap = await getStockMap(env);
-          vectorSynced = await syncStockVectors(env, freshStockMap, result.item.model);
-        } catch (syncErr) {
-          console.warn("Vector sync after web order confirmation failed:", syncErr);
-        }
+        return json({ ok: true, order, item: stockItem });
+      } catch (err: any) {
+        return json({ ok: false, error: String(err?.message || err) }, 500);
+      }
+    }
 
-        const items = await listStock(env);
-        return json({
-          ok: true,
-          order: result.order,
-          item: result.item,
-          mutation: result.mutation,
-          summary: summariseStock(items),
-          vectorSynced,
-        });
+    // 6c-2. Admin approves or rejects a pending web order
+    const orderAction = url.pathname.match(/^\/api\/orders\/([A-Z0-9-]+)\/(approve|reject)$/);
+    if (orderAction && request.method === "POST") {
+      const admin = checkAdmin(request, env);
+      if (!admin.ok) return admin.response!;
+      const [, orderId, action] = orderAction;
+      try {
+        if (action === "reject") {
+          const cancelled = await cancelOrder(env, orderId);
+          if (!cancelled) return json({ ok: false, error: "Pesanan tidak ditemukan." }, 404);
+          if (cancelled.status !== "cancelled") {
+            return json({ ok: false, error: `Pesanan sudah ${cancelled.status}.` }, 409);
+          }
+          return json({ ok: true, order: cancelled });
+        }
+        const res = await confirmOrderAndDeductStock(env, orderId, { actor: "admin-web" });
+        if (!res.ok) return json({ ok: false, error: res.error }, 409);
+        syncVectorsInBackground(ctx, env, res.item.model);
+            notifyLowStockInBackground(ctx, env, res.item.model, res.mutation.previous_stock, res.item.total_stock);
+        return json({ ok: true, order: res.order, item: res.item });
       } catch (err: any) {
         return json({ ok: false, error: String(err?.message || err) }, 500);
       }
@@ -1287,6 +1447,28 @@ export default {
       const limit = Number(url.searchParams.get("limit") || 30);
       const items = await listRecentOrders(env, limit);
       return json({ ok: true, items });
+    }
+
+    // 6d-2. Telegram admins: list, create a one-time invite code, remove (admin only)
+    if (url.pathname.startsWith("/api/telegram-admins")) {
+      const admin = checkAdmin(request, env);
+      if (!admin.ok) return admin.response!;
+      try {
+        if (url.pathname === "/api/telegram-admins" && request.method === "GET") {
+          return json({ ok: true, fixed: envAdminIds(env), items: await listDbAdmins(env) });
+        }
+        if (url.pathname === "/api/telegram-admins/invite" && request.method === "POST") {
+          return json({ ok: true, ...(await createAdminInvite(env)) });
+        }
+        const remove = url.pathname.match(/^\/api\/telegram-admins\/(\d+)\/remove$/);
+        if (remove && request.method === "POST") {
+          const removed = await removeDbAdmin(env, remove[1]);
+          return removed ? json({ ok: true }) : json({ ok: false, error: "Admin tidak ditemukan." }, 404);
+        }
+        return json({ ok: false, error: "Not found" }, 404);
+      } catch (err: any) {
+        return json({ ok: false, error: String(err?.message || err) }, 500);
+      }
     }
 
     // 6e. Re-register Telegram webhook with callback_query support (admin only)

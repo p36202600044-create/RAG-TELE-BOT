@@ -1452,6 +1452,33 @@ textarea {
   font-size: 10px;
 }
 
+.orders-list {
+  max-height: 420px;
+}
+
+.order-item .history-model {
+  white-space: normal;
+}
+
+.order-item .history-meta {
+  font-size: 11.5px;
+  line-height: 1.5;
+}
+
+.order-item .history-meta b {
+  color: var(--text);
+}
+
+.order-item .history-meta a {
+  color: var(--accent);
+}
+
+.order-address {
+  color: var(--text-2);
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+}
+
 .history-delta {
   grid-column: 2;
   grid-row: 1 / span 2;

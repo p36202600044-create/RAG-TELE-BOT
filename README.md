@@ -280,11 +280,17 @@ npx wrangler secret put ADMIN_PASSWORD
 # (Masukkan password untuk halaman /monitor)
 ```
 
-Jika ingin menggunakan secret token webhook:
+Wajib: secret token webhook. Admin Telegram tetap bisa diisi lewat `TELEGRAM_ADMIN_IDS` (opsional bila memakai kode undangan):
 ```bash
 npx wrangler secret put TELEGRAM_SECRET_TOKEN
 # (Masukkan string acak, misalnya hasil: openssl rand -hex 24)
+npx wrangler secret put TELEGRAM_ADMIN_IDS
+# (ID Telegram admin, pisahkan dengan koma, misal: 12345678,87654321)
 ```
+
+**Tambah admin tanpa redeploy:** di `/monitor` kartu *Admin Telegram* → **Buat kode admin** (8 karakter, berlaku 10 menit, sekali pakai). Calon admin mengirim `/admin KODE` ke bot di chat pribadi; pesannya otomatis dihapus. Salah 3x/jam → ID itu dikunci 1 jam; 10 kegagalan/jam dari siapa pun → login admin ditutup sementara dan admin lain diberi tahu. Akses bisa dicabut dari kartu yang sama.
+
+**Peringatan stok:** saat stok sebuah tipe turun ke ≤5 atau habis, semua admin Telegram menerima pesan dengan tombol +5/+10/+20.
 
 ### Langkah 6: Deploy Worker
 ```bash
@@ -295,7 +301,7 @@ Wrangler akan memberikan URL publik worker Anda, misalnya:
 `https://rag-tele-cf.<subdomain>.workers.dev`
 
 ### Langkah 7: Pasang Webhook Telegram ke Cloudflare Worker
-Arahkan webhook Telegram ke URL worker Anda. Jika memakai `TELEGRAM_SECRET_TOKEN`, sertakan juga di parameter `secret_token`:
+Arahkan webhook Telegram ke URL worker Anda dan sertakan `TELEGRAM_SECRET_TOKEN` di parameter `secret_token` (atau pakai `POST /api/telegram/set-webhook` dari admin):
 ```bash
 curl -X POST "https://api.telegram.org/bot<TELEGRAM_BOT_TOKEN>/setWebhook" \
   -H "Content-Type: application/json" \

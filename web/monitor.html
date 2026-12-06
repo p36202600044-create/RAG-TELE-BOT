@@ -103,6 +103,23 @@
         </div>
 
         <section class="card">
+          <div class="card-head">
+            <h3>Pesanan Masuk</h3>
+            <span class="hint">30 pesanan terakhir · data pengiriman pembeli</span>
+          </div>
+          <div class="history orders-list" id="orders"></div>
+        </section>
+
+        <section class="card">
+          <div class="card-head">
+            <h3>Admin Telegram</h3>
+            <button class="btn btn-primary btn-sm" type="button" id="inviteBtn">Buat kode admin</button>
+          </div>
+          <div class="history-meta" id="inviteBox" hidden></div>
+          <div class="history" id="tgAdmins"></div>
+        </section>
+
+        <section class="card">
           <div class="toolbar">
             <div class="search-wrap">
               <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
@@ -217,7 +234,7 @@
       var API_BASE = FlazzUI.apiBase;
       var SAME_ORIGIN = !API_BASE;
       var AUTH_KEY = 'flazz-admin-auth';
-      var state = { items: [], summary: null, history: [], source: 'seed', query: '', filter: 'all', busy: false, auth: '' };
+      var state = { items: [], summary: null, history: [], orders: [], source: 'seed', query: '', filter: 'all', busy: false, auth: '' };
 
       var stockRows = document.getElementById('stockRows');
       var stockDialog = document.getElementById('stockDialog');
@@ -391,11 +408,61 @@
         }).join('');
       }
 
+      function contactLink(contact) {
+        var digits = String(contact || '').replace(/[^\d+]/g, '');
+        if (contact.indexOf('@') > -1) return '<a href="mailto:' + esc(contact) + '">' + esc(contact) + '</a>';
+        if (digits.length >= 9) {
+          var wa = digits.replace(/^\+/, '').replace(/^0/, '62');
+          return '<a href="https://wa.me/' + esc(wa) + '" target="_blank" rel="noopener">' + esc(contact) + '</a>';
+        }
+        return esc(contact);
+      }
+
+      function renderOrders() {
+        var element = document.getElementById('orders');
+        if (!state.orders.length) {
+          element.innerHTML = '<div class="history-empty">Belum ada pesanan.</div>';
+          return;
+        }
+        element.innerHTML = state.orders.map(function (o) {
+          var buyer = o.customer_name || o.actor || '-';
+          return '<div class="history-item order-item">' +
+            '<div class="history-model">' + esc(o.id) + ' · ' + esc(o.product_motif) + ' · ' + esc(o.model) + ' ×' + fmtNumber(o.quantity) + '</div>' +
+            '<div class="history-delta"><span class="status ' + (o.status === 'confirmed' ? 'status-ok' : (o.status === 'cancelled' ? 'status-out' : 'status-low')) + '">' + esc(o.status) + '</span></div>' +
+            '<div class="history-meta">' + fmtDate(o.created_at) + ' · ' + esc(o.channel) + ' · <b>' + esc(buyer) + '</b>' +
+              (o.contact ? ' · ' + contactLink(o.contact) : '') +
+              (o.address ? '<div class="order-address">' + esc(o.address) + '</div>' : '') +
+              (o.note ? '<div>Catatan: ' + esc(o.note) + '</div>' : '') +
+              (o.status === 'pending' && o.channel === 'web' ?
+                '<div class="order-actions">' +
+                  '<button class="btn btn-primary btn-sm" type="button" data-order-action="approve" data-order-id="' + esc(o.id) + '">Setujui &amp; ambil stok</button>' +
+                  '<button class="btn btn-ghost btn-sm" type="button" data-order-action="reject" data-order-id="' + esc(o.id) + '">Tolak</button>' +
+                '</div>' : '') +
+            '</div>' +
+          '</div>';
+        }).join('');
+      }
+
+      function renderTgAdmins() {
+        var element = document.getElementById('tgAdmins');
+        var data = state.tgAdmins || { fixed: [], items: [] };
+        var rows = (data.fixed || []).map(function (id) {
+          return '<div class="history-item"><div class="history-model">' + esc(id) + '</div><div class="history-meta">Tetap (TELEGRAM_ADMIN_IDS)</div></div>';
+        }).concat((data.items || []).map(function (a) {
+          return '<div class="history-item"><div class="history-model">' + esc(a.name || a.user_id) + ' · ' + esc(a.user_id) + '</div>' +
+            '<div class="history-meta">Sejak ' + fmtDate(a.added_at) +
+            ' <button class="btn btn-ghost btn-sm" type="button" data-tg-remove="' + esc(a.user_id) + '">Cabut</button></div></div>';
+        }));
+        element.innerHTML = rows.length ? rows.join('') : '<div class="history-empty">Belum ada admin Telegram.</div>';
+      }
+
       function render() {
+        renderTgAdmins();
         renderSummary();
         renderTable();
         renderChart();
         renderHistory();
+        renderOrders();
       }
 
       async function loadAll(silent) {
@@ -403,12 +470,16 @@
         try {
           var results = await Promise.all([
             api('/api/stocks'),
-            api('/api/stocks/history?limit=30')
+            api('/api/stocks/history?limit=30'),
+            api('/api/orders?limit=30').catch(function () { return { items: [] }; }),
+            api('/api/telegram-admins').catch(function () { return { fixed: [], items: [] }; })
           ]);
+          state.tgAdmins = results[3];
           state.items = results[0].items || [];
           state.summary = results[0].summary || null;
           state.source = results[0].source || 'seed';
           state.history = results[1].items || [];
+          state.orders = results[2].items || [];
           render();
           return true;
         } catch (error) {
@@ -503,6 +574,55 @@
         addDialog.showModal();
         setTimeout(function () { document.getElementById('newModelInput').focus(); }, 30);
       }
+
+      document.getElementById('orders').addEventListener('click', async function (event) {
+        var button = event.target.closest('button[data-order-action]');
+        if (!button) return;
+        var action = button.getAttribute('data-order-action');
+        var id = button.getAttribute('data-order-id');
+        if (action === 'reject' && !confirm('Tolak pesanan ' + id + '?')) return;
+        button.parentNode.querySelectorAll('button').forEach(function (b) { b.disabled = true; });
+        try {
+          await api('/api/orders/' + encodeURIComponent(id) + '/' + action, { method: 'POST', body: '{}' });
+          showToast(action === 'approve' ? 'Pesanan ' + id + ' disetujui, stok dipotong.' : 'Pesanan ' + id + ' ditolak.', 'success');
+          await loadAll(true);
+        } catch (error) {
+          showToast(error.message, 'error');
+          button.parentNode.querySelectorAll('button').forEach(function (b) { b.disabled = false; });
+        }
+      });
+
+      document.getElementById('inviteBtn').addEventListener('click', async function () {
+        var button = this;
+        button.disabled = true;
+        try {
+          var data = await api('/api/telegram-admins/invite', { method: 'POST', body: '{}' });
+          var box = document.getElementById('inviteBox');
+          box.innerHTML = 'Kode: <b>' + esc(data.code) + '</b> · berlaku sampai ' + fmtDate(data.expires_at) +
+            ' · sekali pakai.<br>Kirim <code>/admin ' + esc(data.code) + '</code> ke bot di chat pribadi.';
+          box.hidden = false;
+        } catch (error) {
+          showToast(error.message, 'error');
+        } finally {
+          button.disabled = false;
+        }
+      });
+
+      document.getElementById('tgAdmins').addEventListener('click', async function (event) {
+        var button = event.target.closest('button[data-tg-remove]');
+        if (!button) return;
+        var id = button.getAttribute('data-tg-remove');
+        if (!confirm('Cabut akses admin Telegram ' + id + '?')) return;
+        button.disabled = true;
+        try {
+          await api('/api/telegram-admins/' + encodeURIComponent(id) + '/remove', { method: 'POST', body: '{}' });
+          showToast('Admin ' + id + ' dicabut.', 'success');
+          await loadAll(true);
+        } catch (error) {
+          showToast(error.message, 'error');
+          button.disabled = false;
+        }
+      });
 
       stockRows.addEventListener('click', function (event) {
         var button = event.target.closest('button[data-action]');

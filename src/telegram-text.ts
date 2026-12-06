@@ -55,7 +55,8 @@ export function helpMessage(_origin: string): string {
     `• /stok iPhone 15 Pro — cek tipe tertentu + tombol cepat +/- stok\n` +
     `• <code>/tambah iPhone 15 Pro 5 restock</code> — tambah stok gudang\n` +
     `• <code>/kurang iPhone 15 Pro 2 terjual</code> — kurangi stok gudang\n` +
-    `• <code>/setstok iPhone 15 Pro 30 opname</code> — atur stok absolut\n\n` +
+    `• <code>/setstok iPhone 15 Pro 30 opname</code> — atur stok absolut\n` +
+    `• <code>/admin KODE</code> — aktifkan akses admin (kode dari halaman monitor, chat pribadi)\n\n` +
     `<b>Pilih Produk &amp; Ambil dari Stok</b>\n` +
     `• Cari produk lewat chat biasa, lalu tekan tombol <b>Pilih</b> di bawah balasan bot\n` +
     `• <code>/pilih Japan Girl | iPhone 16 | 1</code> — pilih produk secara langsung\n` +
@@ -511,9 +512,66 @@ export function orderConfirmedReceiptMessage(
     `• Jumlah diambil: <b>-${order.quantity} unit</b>\n` +
     `• Stok sebelum: ${prev} unit\n` +
     `• Sisa stok sekarang: <b>${stockItem.total_stock} unit</b> (${stockLabel(stockItem.total_stock)})\n` +
-    `• Kanal: ${order.channel === "telegram" ? "Telegram" : "Web"}\n\n` +
-    `<i>Data stok D1, web monitoring, dan bot Telegram telah diperbarui otomatis.</i>`
+    `• Kanal: ${order.channel === "telegram" ? "Telegram" : "Web"}\n` +
+    buyerLines(order) +
+    `\n<i>Data stok D1, web monitoring, dan bot Telegram telah diperbarui otomatis.</i>`
   );
+}
+
+function buyerLines(order: ProductOrder): string {
+  if (!order.customer_name && !order.contact && !order.address) return "";
+  return (
+    `\n<b>Data Pembeli</b>\n` +
+    (order.customer_name ? `• Nama: ${escapeHtml(order.customer_name)}\n` : "") +
+    (order.contact ? `• Kontak: <code>${escapeHtml(order.contact)}</code>\n` : "") +
+    (order.address ? `• Alamat: ${escapeHtml(order.address)}\n` : "") +
+    (order.note ? `• Catatan: ${escapeHtml(order.note)}\n` : "")
+  );
+}
+
+export function webOrderAdminMessage(order: ProductOrder, stockItem: StockItem): string {
+  const skuPart = order.product_sku ? ` (<code>${escapeHtml(order.product_sku)}</code>)` : "";
+  return (
+    `🛒 <b>Pesanan Web Baru - Menunggu Persetujuan</b>\n\n` +
+    `• ID Pesanan: <code>${escapeHtml(order.id)}</code>\n` +
+    `• Produk: <b>${escapeHtml(order.product_motif)}</b>${skuPart}\n` +
+    `• Tipe HP: <b>${escapeHtml(order.model)}</b> × ${order.quantity}\n` +
+    `• Stok saat ini: ${stockItem.total_stock} unit\n` +
+    buyerLines(order) +
+    `\nStok baru dipotong setelah kamu tekan <b>Setujui</b>.`
+  );
+}
+
+export function lowStockAlertMessage(model: string, total: number): string {
+  return (
+    (total <= 0
+      ? `🚨 <b>Stok Habis: ${escapeHtml(model)}</b>\n\n`
+      : `⚠️ <b>Stok Hampir Habis: ${escapeHtml(model)}</b>\n\n`) +
+    `Sisa sekarang: <b>${total} unit</b>.\nTambah stok langsung dengan tombol di bawah atau <code>/tambah ${escapeHtml(model)} 10</code>.`
+  );
+}
+
+export function restockKeyboard(model: string): TelegramInlineKeyboardMarkup {
+  return {
+    inline_keyboard: [
+      [
+        { text: "+5", callback_data: fitCallbackData(`sa:+5:${model}`) },
+        { text: "+10", callback_data: fitCallbackData(`sa:+10:${model}`) },
+        { text: "+20", callback_data: fitCallbackData(`sa:+20:${model}`) },
+      ],
+    ],
+  };
+}
+
+export function webOrderAdminKeyboard(order: ProductOrder): TelegramInlineKeyboardMarkup {
+  return {
+    inline_keyboard: [
+      [
+        { text: "Setujui & Ambil Stok", callback_data: fitCallbackData(`ok:${order.id}`) },
+        { text: "Tolak", callback_data: fitCallbackData(`no:${order.id}`) },
+      ],
+    ],
+  };
 }
 
 export function orderCancelledMessage(order: ProductOrder): string {

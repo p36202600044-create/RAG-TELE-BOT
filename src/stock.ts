@@ -61,6 +61,22 @@ const SCHEMA_STATEMENTS = [
   )`,
   `CREATE INDEX IF NOT EXISTS idx_product_orders_status ON product_orders (status)`,
   `CREATE INDEX IF NOT EXISTS idx_product_orders_created ON product_orders (created_at)`,
+  // Telegram admins added through one-time invite codes (see tg-admin.ts).
+  `CREATE TABLE IF NOT EXISTS telegram_admins (
+    user_id TEXT PRIMARY KEY,
+    name TEXT NOT NULL DEFAULT '',
+    added_at TEXT NOT NULL
+  )`,
+  `CREATE TABLE IF NOT EXISTS admin_invites (
+    code TEXT PRIMARY KEY,
+    expires_at TEXT NOT NULL,
+    used_by TEXT NOT NULL DEFAULT ''
+  )`,
+  `CREATE TABLE IF NOT EXISTS admin_login_fails (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id TEXT NOT NULL,
+    created_at TEXT NOT NULL
+  )`,
 ];
 
 // Columns added after product_orders shipped; ALTER fails harmlessly once they exist.
@@ -72,12 +88,22 @@ let schemaReady = false;
  * Derive the display status from the number of available units.
  * Thresholds mirror the labels used in the original warehouse PDF.
  */
+const STOCK_LEVELS: [number, string][] = [
+  [0, "Habis"],
+  [5, "Stok Sangat Terbatas (Hampir Habis)"],
+  [15, "Stok Terbatas"],
+  [30, "Stok Sedang"],
+];
+const STOCK_READY = "Stok Banyak / Ready";
+
 export function statusForStock(total: number): string {
-  if (total <= 0) return "Habis";
-  if (total <= 5) return "Stok Sangat Terbatas (Hampir Habis)";
-  if (total <= 15) return "Stok Terbatas";
-  if (total <= 30) return "Stok Sedang";
-  return "Stok Banyak / Ready";
+  return STOCK_LEVELS.find(([max]) => total <= max)?.[1] ?? STOCK_READY;
+}
+
+/** Same thresholds as statusForStock, as SQL, for atomic in-database updates. */
+function stockStatusSql(expr: string): string {
+  const whens = STOCK_LEVELS.map(([max, label]) => `WHEN ${expr} <= ${max} THEN '${label}'`).join(" ");
+  return `CASE ${whens} ELSE '${STOCK_READY}' END`;
 }
 
 export function isLowStock(total: number): boolean {
@@ -219,10 +245,6 @@ export function summariseStock(items: StockItem[]): StockSummary {
     outModels,
     lastUpdated,
   };
-}
-
-export async function getStockSummary(env: Env): Promise<StockSummary> {
-  return summariseStock(await listStock(env));
 }
 
 export interface AdjustStockInput {
@@ -795,99 +817,7 @@ export async function confirmOrderAndDeductStock(
     };
   }
 
-  // Claim the pending order first so double-clicks cannot deduct twice
   const now = new Date().toISOString();
-  const nextStock = currentStock.total_stock - qty;
-  const nextStatus = statusForStock(nextStock);
-
-  const claimRes = await env.DB!.prepare(
-    `UPDATE product_orders
-        SET status = 'confirmed',
-            model = ?,
-            quantity = ?,
-            note = ?,
-            actor = ?,
-            previous_stock = ?,
-            new_stock = ?,
-            confirmed_at = ?
-      WHERE id = ? AND status = 'pending'`
-  )
-    .bind(finalModel, qty, note, actor, currentStock.total_stock, nextStock, now, order.id)
-    .run();
-
-  if (!claimRes.meta || Number(claimRes.meta.changes || 0) === 0) {
-    const latest = await getOrder(env, order.id);
-    return {
-      ok: false,
-      error: `Pesanan ${order.id} sudah diproses sebelumnya.`,
-      alreadyConfirmed: latest?.status === "confirmed",
-      order: latest || undefined,
-    };
-  }
-
-  const deductRes = await env.DB!.prepare(
-    `UPDATE stock_items
-        SET total_stock = total_stock - ?,
-            status = ?,
-            updated_at = ?
-      WHERE model = ? AND total_stock >= ?`
-  )
-    .bind(qty, nextStatus, now, finalModel, qty)
-    .run();
-
-  if (!deductRes.meta || Number(deductRes.meta.changes || 0) === 0) {
-    // Roll back order claim if stock was concurrently depleted
-    await env.DB!.prepare(
-      `UPDATE product_orders
-          SET status = 'pending', previous_stock = NULL, new_stock = NULL, confirmed_at = NULL
-        WHERE id = ?`
-    )
-      .bind(order.id)
-      .run();
-    return {
-      ok: false,
-      error: `Stok ${finalModel} baru saja berubah dan tidak mencukupi. Silakan cek stok kembali.`,
-    };
-  }
-
-  // Re-read authoritative stock value after atomic decrement
-  const updatedRow = await env.DB!.prepare(
-    `SELECT model, senin_stock, total_stock, status, updated_at
-       FROM stock_items
-      WHERE model = ?`
-  )
-    .bind(finalModel)
-    .first<any>();
-
-  const updatedItem = updatedRow
-    ? rowToStockItem(updatedRow)
-    : {
-        ...currentStock,
-        total_stock: nextStock,
-        change: nextStock - currentStock.senin_stock,
-        status: nextStatus,
-        updated_at: now,
-      };
-
-  const finalNewStock = updatedItem.total_stock;
-  const finalPrevStock = finalNewStock + qty;
-
-  // Keep derived status & order audit values completely accurate if concurrent change happened
-  const exactStatus = statusForStock(finalNewStock);
-  if (exactStatus !== updatedItem.status) {
-    updatedItem.status = exactStatus;
-    await env.DB!.prepare(`UPDATE stock_items SET status = ? WHERE model = ?`)
-      .bind(exactStatus, finalModel)
-      .run();
-  }
-  if (finalPrevStock !== currentStock.total_stock || finalNewStock !== nextStock) {
-    await env.DB!.prepare(
-      `UPDATE product_orders SET previous_stock = ?, new_stock = ? WHERE id = ?`
-    )
-      .bind(finalPrevStock, finalNewStock, order.id)
-      .run();
-  }
-
   const channelLabel = order.channel === "telegram" ? "Telegram" : "Web";
   const skuPart = order.product_sku ? ` (${order.product_sku})` : "";
   const extraNote = note ? ` - ${note}` : "";
@@ -896,13 +826,58 @@ export async function confirmOrderAndDeductStock(
     240
   );
 
-  await env.DB!.prepare(
-    `INSERT INTO stock_mutations
-       (model, delta, previous_stock, new_stock, note, actor, created_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?)`
+  // One D1 batch = one transaction: claim the order, deduct stock and log the
+  // mutation together. changes() is the row count of the previous statement in
+  // this batch, so each step only runs if the step before it hit a row: a
+  // double click or a concurrent stock change can never deduct twice or leave
+  // half a write. (Timestamps can't be the guard: Workers freeze Date per request.)
+  const stockNow = `(SELECT total_stock FROM stock_items WHERE model = ?1)`;
+  const [claimRes] = await env.DB!.batch([
+    env.DB!.prepare(
+      `UPDATE product_orders
+          SET status = 'confirmed', model = ?1, quantity = ?2, note = ?5, actor = ?6,
+              previous_stock = ${stockNow}, new_stock = ${stockNow} - ?2, confirmed_at = ?4
+        WHERE id = ?3 AND status = 'pending' AND ${stockNow} >= ?2`
+    ).bind(finalModel, qty, order.id, now, note, actor),
+    env.DB!.prepare(
+      `UPDATE stock_items
+          SET total_stock = total_stock - ?2, status = ${stockStatusSql("total_stock - ?2")}, updated_at = ?4
+        WHERE model = ?1 AND changes() = 1`
+    ).bind(finalModel, qty, order.id, now),
+    env.DB!.prepare(
+      `INSERT INTO stock_mutations (model, delta, previous_stock, new_stock, note, actor, created_at)
+       SELECT ?1, -?2, previous_stock, new_stock, ?5, actor, ?4
+         FROM product_orders WHERE id = ?3 AND changes() = 1`
+    ).bind(finalModel, qty, order.id, now, mutationNote),
+  ]);
+
+  if (!claimRes.meta || Number(claimRes.meta.changes || 0) === 0) {
+    const latest = await getOrder(env, order.id);
+    if (latest?.status === "pending") {
+      return {
+        ok: false,
+        error: `Stok ${finalModel} baru saja berubah dan tidak mencukupi. Silakan cek stok kembali.`,
+      };
+    }
+    return {
+      ok: false,
+      error: `Pesanan ${order.id} sudah diproses sebelumnya.`,
+      alreadyConfirmed: latest?.status === "confirmed",
+      order: latest || undefined,
+    };
+  }
+
+  const updatedRow = await env.DB!.prepare(
+    `SELECT model, senin_stock, total_stock, status, updated_at
+       FROM stock_items
+      WHERE model = ?`
   )
-    .bind(finalModel, -qty, finalPrevStock, finalNewStock, mutationNote, actor, now)
-    .run();
+    .bind(finalModel)
+    .first<any>();
+  const updatedItem = rowToStockItem(updatedRow);
+  const stored = await getOrder(env, order.id);
+  const finalPrevStock = stored?.previous_stock ?? updatedItem.total_stock + qty;
+  const finalNewStock = stored?.new_stock ?? updatedItem.total_stock;
 
   const confirmedOrder: ProductOrder = {
     ...order,
@@ -931,22 +906,6 @@ export async function confirmOrderAndDeductStock(
       created_at: now,
     },
   };
-}
-
-export async function createAndConfirmOrder(
-  env: Env,
-  input: CreateOrderInput
-): Promise<ConfirmOrderResult> {
-  try {
-    const pending = await createPendingOrder(env, input);
-    const result = await confirmOrderAndDeductStock(env, pending.id);
-    if (!result.ok && !result.alreadyConfirmed) {
-      await cancelOrder(env, pending.id);
-    }
-    return result;
-  } catch (err: any) {
-    return { ok: false, error: String(err?.message || err) };
-  }
 }
 
 export async function listRecentOrders(
