@@ -1,6 +1,7 @@
 import knowledgeBase from "../data/knowledge_base_compact.json";
 import {
   Env,
+  ProductOrder,
   StockItem,
   StockMap,
   StockMutation,
@@ -40,6 +41,26 @@ const SCHEMA_STATEMENTS = [
   )`,
   `CREATE INDEX IF NOT EXISTS idx_stock_mutations_model ON stock_mutations (model)`,
   `CREATE INDEX IF NOT EXISTS idx_stock_mutations_created ON stock_mutations (created_at)`,
+  `CREATE TABLE IF NOT EXISTS product_orders (
+    id TEXT PRIMARY KEY,
+    channel TEXT NOT NULL DEFAULT 'web',
+    chat_id TEXT NOT NULL DEFAULT '',
+    actor TEXT NOT NULL DEFAULT 'pelanggan',
+    product_id TEXT NOT NULL DEFAULT '',
+    product_sku TEXT NOT NULL DEFAULT '',
+    product_motif TEXT NOT NULL DEFAULT '',
+    product_cover TEXT NOT NULL DEFAULT '',
+    model TEXT NOT NULL DEFAULT '',
+    quantity INTEGER NOT NULL DEFAULT 1,
+    note TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'pending',
+    previous_stock INTEGER,
+    new_stock INTEGER,
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    confirmed_at TEXT
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_product_orders_status ON product_orders (status)`,
+  `CREATE INDEX IF NOT EXISTS idx_product_orders_created ON product_orders (created_at)`,
 ];
 
 let schemaReady = false;
@@ -201,6 +222,7 @@ export interface AdjustStockInput {
   setStock?: number;
   note?: string;
   actor?: string;
+  preventNegative?: boolean;
 }
 
 /**
@@ -235,7 +257,13 @@ export async function adjustStock(
     if (!Number.isFinite(delta) || delta === 0) {
       throw new Error("Isi jumlah perubahan stok atau stok akhir.");
     }
-    nextStock = Math.max(0, current.total_stock + Math.round(delta));
+    const roundedDelta = Math.round(delta);
+    if (input.preventNegative && current.total_stock + roundedDelta < 0) {
+      throw new Error(
+        `Stok ${model} tidak mencukupi (tersisa ${current.total_stock} unit, diminta kurangi ${Math.abs(roundedDelta)} unit).`
+      );
+    }
+    nextStock = Math.max(0, current.total_stock + roundedDelta);
   }
 
   if (nextStock === current.total_stock) {
@@ -248,18 +276,40 @@ export async function adjustStock(
   const note = (input.note || "").trim().slice(0, 240);
   const actor = (input.actor || "admin").trim().slice(0, 80) || "admin";
 
-  await env.DB!.batch([
-    env.DB!.prepare(
+  if (input.preventNegative && actualDelta < 0) {
+    const res = await env.DB!.prepare(
       `UPDATE stock_items
           SET total_stock = ?, status = ?, updated_at = ?
-        WHERE model = ?`
-    ).bind(nextStock, status, now, model),
-    env.DB!.prepare(
+        WHERE model = ? AND total_stock >= ?`
+    )
+      .bind(nextStock, status, now, model, Math.abs(actualDelta))
+      .run();
+
+    if (!res.meta || Number(res.meta.changes || 0) === 0) {
+      throw new Error(`Stok ${model} berubah atau tidak mencukupi. Silakan coba lagi.`);
+    }
+
+    await env.DB!.prepare(
       `INSERT INTO stock_mutations
          (model, delta, previous_stock, new_stock, note, actor, created_at)
        VALUES (?, ?, ?, ?, ?, ?, ?)`
-    ).bind(model, actualDelta, current.total_stock, nextStock, note, actor, now),
-  ]);
+    )
+      .bind(model, actualDelta, current.total_stock, nextStock, note, actor, now)
+      .run();
+  } else {
+    await env.DB!.batch([
+      env.DB!.prepare(
+        `UPDATE stock_items
+            SET total_stock = ?, status = ?, updated_at = ?
+          WHERE model = ?`
+      ).bind(nextStock, status, now, model),
+      env.DB!.prepare(
+        `INSERT INTO stock_mutations
+           (model, delta, previous_stock, new_stock, note, actor, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`
+      ).bind(model, actualDelta, current.total_stock, nextStock, note, actor, now),
+    ]);
+  }
 
   const updated: StockItem = {
     model,
@@ -368,6 +418,532 @@ export async function getStockHistory(
     }));
   } catch (err) {
     console.error("Failed to read stock history:", err);
+    return [];
+  }
+}
+
+/**
+ * Normalize a model string for reliable matching against D1 stock_items.
+ */
+function normalizeModelKey(text: string): string {
+  return String(text || "")
+    .toLowerCase()
+    .replace(/\biphone(?=\d|x)/g, "iphone ")
+    .replace(/\b(\d{1,2})\s*pm\b/g, "$1 pro max")
+    .replace(/\bmagsafe\b/g, "magsf")
+    .replace(/[\/\-_]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function buildModelAliases(model: string): string[] {
+  const norm = normalizeModelKey(model);
+  const aliases = new Set<string>([norm]);
+  const withoutIphone = norm.replace(/^iphone\s+/, "").trim();
+  if (withoutIphone) aliases.add(withoutIphone);
+
+  // Support slash-combined canonical entries like "iPhone 12/12 Pro", "iPhone X / XS", "iPhone 16e / 17e"
+  if (model.includes("/")) {
+    const rawParts = model
+      .replace(/^iphone\s*/i, "")
+      .split("/")
+      .map((part) => normalizeModelKey(part))
+      .filter(Boolean);
+    for (const part of rawParts) {
+      aliases.add(part);
+      aliases.add(`iphone ${part}`);
+    }
+  }
+
+  return Array.from(aliases);
+}
+
+export type StockModelResolution =
+  | { kind: "exact"; model: string }
+  | { kind: "ambiguous"; candidates: string[] }
+  | { kind: "none" };
+
+/**
+ * Resolve a user-provided model name (e.g. "15 pro max", "iphone 12", "xr", "16e")
+ * to an exact canonical model key in stockMap.
+ */
+export function resolveStockModel(
+  input: string,
+  stockMap: StockMap
+): StockModelResolution {
+  const normInput = normalizeModelKey(input);
+  if (!normInput) return { kind: "none" };
+
+  const models = Object.keys(stockMap);
+  const exactMap = new Map<string, string>();
+  for (const model of models) {
+    for (const alias of buildModelAliases(model)) {
+      if (!exactMap.has(alias)) {
+        exactMap.set(alias, model);
+      }
+    }
+  }
+
+  const direct = exactMap.get(normInput) || exactMap.get(`iphone ${normInput}`);
+  if (direct) return { kind: "exact", model: direct };
+
+  // Substring fallback only when no exact match exists
+  const candidates = models.filter((model) => {
+    const mNorm = normalizeModelKey(model);
+    return mNorm.includes(normInput) || normInput.includes(mNorm);
+  });
+
+  if (candidates.length === 1) {
+    return { kind: "exact", model: candidates[0] };
+  }
+  if (candidates.length > 1) {
+    return { kind: "ambiguous", candidates: candidates.slice(0, 8) };
+  }
+  return { kind: "none" };
+}
+
+/**
+ * Map a catalog product's raw Shopee variation labels to canonical stock_items
+ * models that exist in D1.
+ */
+export function mapProductVarsToStockModels(
+  vars: string[],
+  stockMap: StockMap
+): string[] {
+  const seen = new Set<string>();
+  const matched: string[] = [];
+
+  for (const rawVar of vars || []) {
+    if (!rawVar || /^type\s*hp\s*lain/i.test(rawVar.trim())) continue;
+    const res = resolveStockModel(rawVar, stockMap);
+    if (res.kind === "exact" && !seen.has(res.model)) {
+      seen.add(res.model);
+      matched.push(res.model);
+    }
+  }
+
+  return matched;
+}
+
+function generateOrderId(): string {
+  const alphabet = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ";
+  const bytes = new Uint8Array(6);
+  crypto.getRandomValues(bytes);
+  let suffix = "";
+  for (const b of bytes) {
+    suffix += alphabet[b % alphabet.length];
+  }
+  return `ORD-${suffix}`;
+}
+
+function rowToOrder(row: any): ProductOrder {
+  return {
+    id: String(row.id),
+    channel: row.channel === "telegram" ? "telegram" : "web",
+    chat_id: String(row.chat_id || ""),
+    actor: String(row.actor || "pelanggan"),
+    product_id: String(row.product_id || ""),
+    product_sku: String(row.product_sku || ""),
+    product_motif: String(row.product_motif || ""),
+    product_cover: String(row.product_cover || ""),
+    model: String(row.model || ""),
+    quantity: Number(row.quantity) || 1,
+    note: String(row.note || ""),
+    status:
+      row.status === "confirmed" || row.status === "cancelled"
+        ? row.status
+        : "pending",
+    previous_stock:
+      row.previous_stock !== null && row.previous_stock !== undefined
+        ? Number(row.previous_stock)
+        : null,
+    new_stock:
+      row.new_stock !== null && row.new_stock !== undefined
+        ? Number(row.new_stock)
+        : null,
+    created_at: String(row.created_at || ""),
+    confirmed_at: row.confirmed_at ? String(row.confirmed_at) : null,
+  };
+}
+
+export interface CreateOrderInput {
+  channel: "telegram" | "web";
+  chatId?: string;
+  actor?: string;
+  productId?: string;
+  productSku?: string;
+  productMotif: string;
+  productCover?: string;
+  model?: string;
+  quantity?: number;
+  note?: string;
+}
+
+export async function createPendingOrder(
+  env: Env,
+  input: CreateOrderInput
+): Promise<ProductOrder> {
+  if (!(await ensureStockDb(env))) {
+    throw new Error("Database stok (D1) belum dikonfigurasi.");
+  }
+
+  const id = generateOrderId();
+  const now = new Date().toISOString();
+  const qty = Math.max(1, Math.min(999, Math.round(Number(input.quantity) || 1)));
+  const actor = (input.actor || (input.channel === "telegram" ? "tg-user" : "web-user"))
+    .trim()
+    .slice(0, 80);
+  const motif = (input.productMotif || "Casing Custom").trim().slice(0, 120);
+  const sku = (input.productSku || "").trim().slice(0, 60);
+  const productId = (input.productId || "").trim().slice(0, 60);
+  const cover = (input.productCover || "").trim().slice(0, 500);
+  const model = (input.model || "").trim().slice(0, 80);
+  const note = (input.note || "").trim().slice(0, 200);
+  const chatId = String(input.chatId || "").trim().slice(0, 60);
+
+  await env.DB!.prepare(
+    `INSERT INTO product_orders
+       (id, channel, chat_id, actor, product_id, product_sku, product_motif, product_cover, model, quantity, note, status, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?)`
+  )
+    .bind(id, input.channel, chatId, actor, productId, sku, motif, cover, model, qty, note, now)
+    .run();
+
+  return {
+    id,
+    channel: input.channel,
+    chat_id: chatId,
+    actor,
+    product_id: productId,
+    product_sku: sku,
+    product_motif: motif,
+    product_cover: cover,
+    model,
+    quantity: qty,
+    note,
+    status: "pending",
+    previous_stock: null,
+    new_stock: null,
+    created_at: now,
+    confirmed_at: null,
+  };
+}
+
+export async function getOrder(
+  env: Env,
+  orderId: string
+): Promise<ProductOrder | null> {
+  if (!(await ensureStockDb(env))) return null;
+  const row = await env.DB!.prepare(
+    `SELECT * FROM product_orders WHERE id = ?`
+  )
+    .bind(orderId.trim())
+    .first<any>();
+  return row ? rowToOrder(row) : null;
+}
+
+export async function updatePendingOrder(
+  env: Env,
+  orderId: string,
+  patch: { model?: string; quantity?: number; note?: string }
+): Promise<ProductOrder | null> {
+  if (!(await ensureStockDb(env))) {
+    throw new Error("Database stok (D1) belum dikonfigurasi.");
+  }
+
+  const existing = await getOrder(env, orderId);
+  if (!existing || existing.status !== "pending") return existing;
+
+  const nextModel =
+    patch.model !== undefined ? patch.model.trim().slice(0, 80) : existing.model;
+  const nextQty =
+    patch.quantity !== undefined
+      ? Math.max(1, Math.min(999, Math.round(patch.quantity)))
+      : existing.quantity;
+  const nextNote =
+    patch.note !== undefined ? patch.note.trim().slice(0, 200) : existing.note;
+
+  await env.DB!.prepare(
+    `UPDATE product_orders
+        SET model = ?, quantity = ?, note = ?
+      WHERE id = ? AND status = 'pending'`
+  )
+    .bind(nextModel, nextQty, nextNote, existing.id)
+    .run();
+
+  return {
+    ...existing,
+    model: nextModel,
+    quantity: nextQty,
+    note: nextNote,
+  };
+}
+
+export async function cancelOrder(
+  env: Env,
+  orderId: string
+): Promise<ProductOrder | null> {
+  if (!(await ensureStockDb(env))) return null;
+  const existing = await getOrder(env, orderId);
+  if (!existing) return null;
+  if (existing.status !== "pending") return existing;
+
+  await env.DB!.prepare(
+    `UPDATE product_orders SET status = 'cancelled' WHERE id = ? AND status = 'pending'`
+  )
+    .bind(existing.id)
+    .run();
+
+  return { ...existing, status: "cancelled" };
+}
+
+export type ConfirmOrderResult =
+  | {
+      ok: true;
+      order: ProductOrder;
+      item: StockItem;
+      mutation: StockMutation;
+    }
+  | {
+      ok: false;
+      error: string;
+      alreadyConfirmed?: boolean;
+      order?: ProductOrder;
+    };
+
+/**
+ * Atomically confirm a pending product order and deduct the chosen quantity
+ * from D1 stock_items, writing a full audit record into stock_mutations.
+ */
+export async function confirmOrderAndDeductStock(
+  env: Env,
+  orderId: string,
+  overrides?: { model?: string; quantity?: number; note?: string; actor?: string }
+): Promise<ConfirmOrderResult> {
+  if (!(await ensureStockDb(env))) {
+    return { ok: false, error: "Database stok (D1) belum dikonfigurasi." };
+  }
+
+  const order = await getOrder(env, orderId);
+  if (!order) {
+    return { ok: false, error: "Pesanan tidak ditemukan atau sudah kedaluwarsa." };
+  }
+  if (order.status === "confirmed") {
+    return {
+      ok: false,
+      error: `Pesanan ${order.id} sudah dikonfirmasi sebelumnya.`,
+      alreadyConfirmed: true,
+      order,
+    };
+  }
+  if (order.status === "cancelled") {
+    return { ok: false, error: `Pesanan ${order.id} sudah dibatalkan.`, order };
+  }
+
+  const finalModel = (overrides?.model || order.model || "").trim();
+  if (!finalModel) {
+    return { ok: false, error: "Silakan pilih tipe HP terlebih dahulu sebelum konfirmasi." };
+  }
+
+  const qty = Math.max(
+    1,
+    Math.min(999, Math.round(Number(overrides?.quantity ?? order.quantity) || 1))
+  );
+  const note = (overrides?.note ?? order.note ?? "").trim().slice(0, 200);
+  const actor = (overrides?.actor || order.actor || "pelanggan").trim().slice(0, 80);
+
+  const stockRow = await env.DB!.prepare(
+    `SELECT model, senin_stock, total_stock, status, updated_at
+       FROM stock_items
+      WHERE model = ?`
+  )
+    .bind(finalModel)
+    .first<any>();
+
+  if (!stockRow) {
+    return {
+      ok: false,
+      error: `Tipe "${finalModel}" tidak ditemukan di database stok gudang.`,
+    };
+  }
+
+  const currentStock = rowToStockItem(stockRow);
+  if (currentStock.total_stock < qty) {
+    return {
+      ok: false,
+      error: `Stok ${finalModel} tidak mencukupi. Tersisa ${currentStock.total_stock} unit, sedangkan diminta ${qty} unit.`,
+    };
+  }
+
+  // Claim the pending order first so double-clicks cannot deduct twice
+  const now = new Date().toISOString();
+  const nextStock = currentStock.total_stock - qty;
+  const nextStatus = statusForStock(nextStock);
+
+  const claimRes = await env.DB!.prepare(
+    `UPDATE product_orders
+        SET status = 'confirmed',
+            model = ?,
+            quantity = ?,
+            note = ?,
+            actor = ?,
+            previous_stock = ?,
+            new_stock = ?,
+            confirmed_at = ?
+      WHERE id = ? AND status = 'pending'`
+  )
+    .bind(finalModel, qty, note, actor, currentStock.total_stock, nextStock, now, order.id)
+    .run();
+
+  if (!claimRes.meta || Number(claimRes.meta.changes || 0) === 0) {
+    const latest = await getOrder(env, order.id);
+    return {
+      ok: false,
+      error: `Pesanan ${order.id} sudah diproses sebelumnya.`,
+      alreadyConfirmed: latest?.status === "confirmed",
+      order: latest || undefined,
+    };
+  }
+
+  const deductRes = await env.DB!.prepare(
+    `UPDATE stock_items
+        SET total_stock = total_stock - ?,
+            status = ?,
+            updated_at = ?
+      WHERE model = ? AND total_stock >= ?`
+  )
+    .bind(qty, nextStatus, now, finalModel, qty)
+    .run();
+
+  if (!deductRes.meta || Number(deductRes.meta.changes || 0) === 0) {
+    // Roll back order claim if stock was concurrently depleted
+    await env.DB!.prepare(
+      `UPDATE product_orders
+          SET status = 'pending', previous_stock = NULL, new_stock = NULL, confirmed_at = NULL
+        WHERE id = ?`
+    )
+      .bind(order.id)
+      .run();
+    return {
+      ok: false,
+      error: `Stok ${finalModel} baru saja berubah dan tidak mencukupi. Silakan cek stok kembali.`,
+    };
+  }
+
+  // Re-read authoritative stock value after atomic decrement
+  const updatedRow = await env.DB!.prepare(
+    `SELECT model, senin_stock, total_stock, status, updated_at
+       FROM stock_items
+      WHERE model = ?`
+  )
+    .bind(finalModel)
+    .first<any>();
+
+  const updatedItem = updatedRow
+    ? rowToStockItem(updatedRow)
+    : {
+        ...currentStock,
+        total_stock: nextStock,
+        change: nextStock - currentStock.senin_stock,
+        status: nextStatus,
+        updated_at: now,
+      };
+
+  const finalNewStock = updatedItem.total_stock;
+  const finalPrevStock = finalNewStock + qty;
+
+  // Keep derived status & order audit values completely accurate if concurrent change happened
+  const exactStatus = statusForStock(finalNewStock);
+  if (exactStatus !== updatedItem.status) {
+    updatedItem.status = exactStatus;
+    await env.DB!.prepare(`UPDATE stock_items SET status = ? WHERE model = ?`)
+      .bind(exactStatus, finalModel)
+      .run();
+  }
+  if (finalPrevStock !== currentStock.total_stock || finalNewStock !== nextStock) {
+    await env.DB!.prepare(
+      `UPDATE product_orders SET previous_stock = ?, new_stock = ? WHERE id = ?`
+    )
+      .bind(finalPrevStock, finalNewStock, order.id)
+      .run();
+  }
+
+  const channelLabel = order.channel === "telegram" ? "Telegram" : "Web";
+  const skuPart = order.product_sku ? ` (${order.product_sku})` : "";
+  const extraNote = note ? ` - ${note}` : "";
+  const mutationNote = `Pesanan ${order.id} [${channelLabel}]: ${order.product_motif}${skuPart} x${qty}${extraNote}`.slice(
+    0,
+    240
+  );
+
+  await env.DB!.prepare(
+    `INSERT INTO stock_mutations
+       (model, delta, previous_stock, new_stock, note, actor, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?)`
+  )
+    .bind(finalModel, -qty, finalPrevStock, finalNewStock, mutationNote, actor, now)
+    .run();
+
+  const confirmedOrder: ProductOrder = {
+    ...order,
+    model: finalModel,
+    quantity: qty,
+    note,
+    actor,
+    status: "confirmed",
+    previous_stock: finalPrevStock,
+    new_stock: finalNewStock,
+    confirmed_at: now,
+  };
+
+  return {
+    ok: true,
+    order: confirmedOrder,
+    item: updatedItem,
+    mutation: {
+      id: 0,
+      model: finalModel,
+      delta: -qty,
+      previous_stock: finalPrevStock,
+      new_stock: finalNewStock,
+      note: mutationNote,
+      actor,
+      created_at: now,
+    },
+  };
+}
+
+export async function createAndConfirmOrder(
+  env: Env,
+  input: CreateOrderInput
+): Promise<ConfirmOrderResult> {
+  try {
+    const pending = await createPendingOrder(env, input);
+    const result = await confirmOrderAndDeductStock(env, pending.id);
+    if (!result.ok && !result.alreadyConfirmed) {
+      await cancelOrder(env, pending.id);
+    }
+    return result;
+  } catch (err: any) {
+    return { ok: false, error: String(err?.message || err) };
+  }
+}
+
+export async function listRecentOrders(
+  env: Env,
+  limit: number = 30
+): Promise<ProductOrder[]> {
+  if (!(await ensureStockDb(env))) return [];
+  const safeLimit = Math.min(200, Math.max(1, Math.round(limit)));
+  try {
+    const res = await env.DB!.prepare(
+      `SELECT * FROM product_orders ORDER BY created_at DESC LIMIT ?`
+    )
+      .bind(safeLimit)
+      .all<any>();
+    return (res.results || []).map(rowToOrder);
+  } catch (err) {
+    console.error("Failed to list recent orders:", err);
     return [];
   }
 }

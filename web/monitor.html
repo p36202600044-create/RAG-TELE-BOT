@@ -384,6 +384,7 @@
             '<div class="history-model">' + esc(entry.model) + '</div>' +
             '<div class="history-delta ' + (up ? 'delta-up' : 'delta-down') + '">' + (up ? '+' : '') + fmtNumber(entry.delta) + '</div>' +
             '<div class="history-meta">' + fmtDate(entry.created_at) + ' · ' + fmtNumber(entry.previous_stock) + ' → ' + fmtNumber(entry.new_stock) + ' unit' +
+              (entry.actor ? ' · ' + esc(entry.actor) : '') +
               (entry.note ? ' · ' + esc(entry.note) : '') +
             '</div>' +
           '</div>';

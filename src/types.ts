@@ -11,12 +11,23 @@ export interface Env {
   // Environment variables / Secrets
   TELEGRAM_BOT_TOKEN?: string;
   TELEGRAM_SECRET_TOKEN?: string;
+  TELEGRAM_ADMIN_IDS?: string;
   DEFAULT_MODEL?: string;
   EMBEDDING_MODEL?: string;
 
   // Dashboard (HTTP Basic Auth) credentials
   ADMIN_USER?: string;
   ADMIN_PASSWORD?: string;
+}
+
+export interface TelegramInlineKeyboardButton {
+  text: string;
+  callback_data?: string;
+  url?: string;
+}
+
+export interface TelegramInlineKeyboardMarkup {
+  inline_keyboard: TelegramInlineKeyboardButton[][];
 }
 
 export interface TelegramUser {
@@ -43,13 +54,22 @@ export interface TelegramMessage {
   chat: TelegramChat;
   date: number;
   text?: string;
+  caption?: string;
   reply_to_message?: TelegramMessage;
+}
+
+export interface TelegramCallbackQuery {
+  id: string;
+  from: TelegramUser;
+  message?: TelegramMessage;
+  data?: string;
 }
 
 export interface TelegramUpdate {
   update_id: number;
   message?: TelegramMessage;
   edited_message?: TelegramMessage;
+  callback_query?: TelegramCallbackQuery;
 }
 
 export interface StockItem {
@@ -113,9 +133,40 @@ export interface RagTrace {
   generatedBy: "workers-ai" | "fallback";
 }
 
+export interface SelectableProduct {
+  id: string;
+  sku: string;
+  motif: string;
+  name: string;
+  brand: string;
+  cover?: string;
+  compatibleStockModels: string[];
+}
+
+export interface ProductOrder {
+  id: string;
+  channel: "telegram" | "web";
+  chat_id: string;
+  actor: string;
+  product_id: string;
+  product_sku: string;
+  product_motif: string;
+  product_cover: string;
+  model: string;
+  quantity: number;
+  note: string;
+  status: "pending" | "confirmed" | "cancelled";
+  previous_stock: number | null;
+  new_stock: number | null;
+  created_at: string;
+  confirmed_at: string | null;
+}
+
 export interface RagResponse {
   answer: string;
   topProductPhoto?: string;
+  matchedProducts?: SelectableProduct[];
+  matchedStocks?: StockItem[];
   sources: Array<{
     id: string;
     title: string;

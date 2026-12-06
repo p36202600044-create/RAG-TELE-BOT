@@ -14,7 +14,8 @@
     "bot:local": "python3 scripts/local_bot.py",
     "test:rag": "python3 scripts/test_rag.py",
     "test:prompts": "tsx scripts/test_prompts.ts",
-    "test:telegram": "tsx scripts/test-telegram.ts"
+    "test:telegram": "tsx scripts/test-telegram.ts",
+    "report:pdf": "python3 scripts/generate_gap_report_pdf.py"
   },
   "keywords": [
     "rag",

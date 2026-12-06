@@ -1,109 +1,107 @@
 <!DOCTYPE html>
-<html lang="id" data-theme="dark">
+<html lang="id" data-theme="light">
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <meta name="robots" content="index,follow">
-  <meta name="description" content="Asisten RAG Flazzstore: cek stok casing iPhone, cari katalog casing custom, dan monitoring stok dari satu workspace.">
-  <title>Flazzstore RAG Assistant</title>
+  <meta name="description" content="Belanja casing HP di Flazzstore cukup lewat chat: cek stok real-time, pilih motif, dan pesan langsung.">
+  <title>Flazzstore — Belanja Casing Lewat Chat</title>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Figtree:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
   <script>
     (function () {
       try {
         var saved = localStorage.getItem('flazz-agent-theme');
-        document.documentElement.setAttribute('data-theme', saved === 'light' ? 'light' : 'dark');
+        document.documentElement.setAttribute('data-theme', saved === 'dark' ? 'dark' : 'light');
       } catch (error) {
-        document.documentElement.setAttribute('data-theme', 'dark');
+        document.documentElement.setAttribute('data-theme', 'light');
       }
     })();
   </script>
   <link rel="stylesheet" href="/assets/agent-ui.css">
 </head>
-<body data-page="chat">
+<body data-page="chat" class="shop">
   <div class="app-shell">
-    <aside class="sidebar" id="appSidebar" aria-label="Sidebar navigasi"></aside>
-    <div class="sidebar-scrim" id="sidebarScrim"></div>
-
-    <main class="main main--chat">
-      <header class="topbar">
-        <div class="topbar-left">
-          <button class="icon-btn sidebar-toggle" type="button" data-sidebar-toggle aria-label="Buka menu">
-            <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16"/></svg>
-          </button>
-          <div class="topbar-title">
-            <div class="page-title">RAG Assistant</div>
-            <div class="page-sub">Stok casing iPhone &amp; katalog custom</div>
-          </div>
-        </div>
-        <div class="topbar-actions">
-          <span class="status-pill"><span class="status-dot"></span> RAG live</span>
-          <button class="btn btn-ghost desktop-only" type="button" data-command-toggle>
-            <kbd>⌘K</kbd><span>Cari aksi</span>
-          </button>
-          <a class="btn btn-ghost" href="/monitor">Monitoring</a>
-          <a class="btn btn-ghost" href="https://rag-tele.vercel.app/">Prompt Lab</a>
-          <button class="icon-btn" type="button" data-theme-toggle aria-label="Ganti tema">
-            <span data-theme-icon><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12.8A9 9 0 1 1 11.2 3 7 7 0 0 0 21 12.8Z"/></svg></span>
-          </button>
+    <main class="main main--chat main--shop">
+      <header class="shop-header">
+        <div class="shop-header-inner">
+          <a class="shop-brand" href="/" aria-label="Flazzstore beranda">
+            <span class="shop-logo" aria-hidden="true">
+              <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="2.5" width="14" height="19" rx="3"/><circle cx="12" cy="8.5" r="2"/><path d="M9.5 15.5h5"/></svg>
+              <span class="shop-online" title="Online"></span>
+            </span>
+            <span class="shop-brand-text">
+              <strong>Flazzstore</strong>
+              <span><span class="status-dot"></span> Online · balas dalam hitungan detik</span>
+            </span>
+          </a>
+          <nav class="shop-actions" aria-label="Menu toko">
+            <button class="shop-link" type="button" data-new-chat>
+              <span data-icon="plus" aria-hidden="true"></span><span class="label">Chat baru</span>
+            </button>
+            <a class="shop-link" id="shopBotLink" href="https://t.me/ragteleshofiyanbot" target="_blank" rel="noopener noreferrer">
+              <span data-icon="send" aria-hidden="true"></span><span class="label">Telegram</span>
+            </a>
+            <a class="shop-link" href="/monitor" title="Halaman admin stok">
+              <span data-icon="box" aria-hidden="true"></span><span class="label">Admin</span>
+            </a>
+            <button class="shop-link shop-link--icon" type="button" data-theme-toggle aria-label="Ganti tema">
+              <span data-theme-icon></span>
+            </button>
+          </nav>
         </div>
       </header>
 
       <div class="chat-page">
         <div class="chat-scroll" id="chatScroll">
           <div class="chat-inner">
-            <section class="welcome" id="welcome">
-              <div class="welcome-mark" aria-hidden="true">
-                <svg viewBox="0 0 24 24" width="30" height="30" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="2.5" width="14" height="19" rx="3"/><circle cx="12" cy="8.5" r="2"/><path d="M9.5 15.5h5"/></svg>
+            <section class="welcome" id="welcome" aria-labelledby="welcomeTitle">
+              <div class="welcome-hero">
+                <div class="welcome-copy">
+                  <span class="welcome-badge"><span data-icon="spark" aria-hidden="true"></span> Belanja casing cukup lewat chat</span>
+                  <h1 id="welcomeTitle">Halo! Mau cari casing apa hari ini?</h1>
+                  <p>Ketik tipe HP atau motif yang kamu suka. Kami cek stok langsung, tunjukkan pilihannya, dan kamu bisa pesan tanpa keluar dari chat.</p>
+                </div>
+                <ul class="welcome-trust" aria-label="Kenapa belanja di Flazzstore">
+                  <li><b data-stat-models>35</b><span>tipe iPhone</span></li>
+                  <li><b data-stat-units>1.373</b><span>unit ready</span></li>
+                  <li><b data-stat-products>1.114</b><span>motif katalog</span></li>
+                </ul>
               </div>
-              <div class="welcome-kicker"><span class="status-dot"></span> D1 · Vectorize · Workers AI</div>
-              <h1>Halo, saya asisten stok Flazzstore.</h1>
-              <p>Tanyakan stok casing iPhone, cari katalog casing custom, atau minta rekomendasi restock. Jawaban diambil dari data D1 dan indeks Vectorize, lalu dirangkai oleh Workers AI.</p>
 
-              <div class="welcome-stats" aria-label="Ringkasan data">
-                <div><b data-stat-models>35</b><span>Tipe iPhone</span></div>
-                <div><b data-stat-units>1.373</b><span>Unit stok</span></div>
-                <div><b data-stat-products>1.114</b><span>Produk katalog</span></div>
-              </div>
+              <ol class="how-steps" aria-label="Cara pesan">
+                <li><span>1</span>Chat kebutuhanmu</li>
+                <li><span>2</span>Pilih produk</li>
+                <li><span>3</span>Konfirmasi pesanan</li>
+              </ol>
 
+              <h2 class="section-title">Mulai dari sini</h2>
               <div class="starter-grid" id="starterGrid">
                 <button class="starter" type="button" data-query="Stok iPhone 15 Pro Max">
-                  <span class="starter-icon" data-icon="phone" aria-hidden="true"></span>
-                  <span class="starter-text"><strong>Stok iPhone 15 Pro Max</strong><small>Cek ketersediaan unit</small></span>
-                  <kbd>1</kbd>
+                  <span class="starter-icon tone-1" data-icon="phone" aria-hidden="true"></span>
+                  <span class="starter-text"><strong>Stok iPhone 15 Pro Max</strong><small>Cek ketersediaan</small></span>
                 </button>
                 <button class="starter" type="button" data-query="Casing Japan Girl untuk iPhone 16">
-                  <span class="starter-icon" data-icon="palette" aria-hidden="true"></span>
-                  <span class="starter-text"><strong>Casing Japan Girl iPhone 16</strong><small>Cari motif di katalog</small></span>
-                  <kbd>2</kbd>
+                  <span class="starter-icon tone-2" data-icon="palette" aria-hidden="true"></span>
+                  <span class="starter-text"><strong>Motif Japan Girl</strong><small>Untuk iPhone 16</small></span>
                 </button>
                 <button class="starter" type="button" data-query="Casing Samsung S24 motif kayu">
-                  <span class="starter-icon" data-icon="layers" aria-hidden="true"></span>
-                  <span class="starter-text"><strong>Casing Samsung S24 motif kayu</strong><small>Filter berdasarkan model</small></span>
-                  <kbd>3</kbd>
+                  <span class="starter-icon tone-3" data-icon="layers" aria-hidden="true"></span>
+                  <span class="starter-text"><strong>Motif kayu Samsung S24</strong><small>Cari di katalog</small></span>
                 </button>
                 <button class="starter" type="button" data-query="Berapa stok iPhone 11 dan 13?">
-                  <span class="starter-icon" data-icon="chart" aria-hidden="true"></span>
-                  <span class="starter-text"><strong>Bandingkan stok iPhone 11 &amp; 13</strong><small>Lihat dua model sekaligus</small></span>
-                  <kbd>4</kbd>
+                  <span class="starter-icon tone-4" data-icon="chart" aria-hidden="true"></span>
+                  <span class="starter-text"><strong>Bandingkan iPhone 11 &amp; 13</strong><small>Dua tipe sekaligus</small></span>
                 </button>
                 <button class="starter" type="button" data-query="Berapa stok semua tipe iPhone?">
-                  <span class="starter-icon" data-icon="database" aria-hidden="true"></span>
-                  <span class="starter-text"><strong>Ringkasan stok semua tipe</strong><small>Rekap langsung dari D1</small></span>
-                  <kbd>5</kbd>
+                  <span class="starter-icon tone-5" data-icon="database" aria-hidden="true"></span>
+                  <span class="starter-text"><strong>Semua stok iPhone</strong><small>Lihat yang ready</small></span>
                 </button>
                 <button class="starter" type="button" data-query="Bisa custom gambar sendiri?">
-                  <span class="starter-icon" data-icon="wand" aria-hidden="true"></span>
-                  <span class="starter-text"><strong>Bisa custom gambar sendiri?</strong><small>Info layanan custom</small></span>
-                  <kbd>6</kbd>
+                  <span class="starter-icon tone-6" data-icon="wand" aria-hidden="true"></span>
+                  <span class="starter-text"><strong>Custom gambar sendiri</strong><small>Info layanan custom</small></span>
                 </button>
-              </div>
-
-              <div class="welcome-hint">
-                <kbd>⌘K</kbd> command palette <span>·</span>
-                <kbd>/</kbd> fokus input <span>·</span>
-                <kbd>?</kbd> shortcut
               </div>
             </section>
 
@@ -112,25 +110,76 @@
         </div>
 
         <div class="composer-area">
+          <div class="quick-replies" id="quickReplies" aria-label="Balasan cepat">
+            <button type="button" data-quick="Ada motif apa saja yang lagi populer?">Motif populer</button>
+            <button type="button" data-quick="Berapa stok semua tipe iPhone?">Cek semua stok</button>
+            <button type="button" data-quick="Bisa custom gambar sendiri?">Custom gambar</button>
+            <button type="button" data-quick="Casing untuk iPhone 16 Pro Max">iPhone 16 Pro Max</button>
+            <button type="button" data-quick="Casing untuk iPhone 13">iPhone 13</button>
+          </div>
           <form class="composer" id="chatForm">
-            <textarea id="userInput" rows="1" placeholder="Tanyakan stok, model, atau desain casing..." autocomplete="off" aria-label="Pesan untuk asisten"></textarea>
-            <div class="composer-bar">
-              <div class="composer-hint" id="composerHint">Enter kirim · Shift+Enter baris baru</div>
-              <div class="composer-actions">
-                <button class="icon-btn" type="button" id="clearBtn" title="Bersihkan chat" aria-label="Bersihkan chat">
-                  <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg>
-                </button>
-                <button class="send-btn" type="submit" id="sendBtn" aria-label="Kirim pesan">
-                  <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m22 2-7 20-4-9-9-4Z"/><path d="M22 2 11 13"/></svg>
-                </button>
-              </div>
-            </div>
+            <button class="icon-btn composer-clear" type="button" id="clearBtn" title="Mulai chat baru" aria-label="Mulai chat baru">
+              <span data-icon="refresh" aria-hidden="true"></span>
+            </button>
+            <label class="sr-only" for="userInput">Pesan untuk Flazzstore</label>
+            <textarea id="userInput" rows="1" placeholder="Tulis pesan… misal: casing iPhone 14 motif bunga" autocomplete="off"></textarea>
+            <button class="send-btn" type="submit" id="sendBtn" aria-label="Kirim pesan">
+              <span data-icon="send" aria-hidden="true"></span>
+            </button>
           </form>
-          <div class="composer-foot">Jawaban dinamis dari D1, Vectorize, dan katalog · Bot Telegram tetap aktif 24/7</div>
+          <div class="composer-foot" id="composerHint">Enter untuk kirim · Shift+Enter baris baru · Stok diperbarui real-time</div>
         </div>
       </div>
     </main>
   </div>
+
+  <dialog id="orderDialog" class="order-sheet" aria-labelledby="orderDialogTitle">
+    <div class="dialog-head">
+      <div>
+        <h3 id="orderDialogTitle">Checkout pesanan</h3>
+        <p id="orderDialogSubtitle">Pilih tipe HP dan jumlah, lalu konfirmasi.</p>
+      </div>
+      <button class="icon-btn" type="button" id="closeOrderBtn" aria-label="Tutup">
+        <span data-icon="close" aria-hidden="true"></span>
+      </button>
+    </div>
+    <form class="dialog-body" id="orderForm" method="dialog">
+      <div class="order-product-box" id="orderProductBox"></div>
+
+      <div class="field">
+        <label for="orderModelSelect">Tipe HP</label>
+        <select id="orderModelSelect" required></select>
+      </div>
+
+      <div class="field">
+        <label for="orderQtyInput">Jumlah</label>
+        <div class="qty-stepper">
+          <button type="button" id="orderQtyDec" aria-label="Kurangi jumlah">−</button>
+          <input type="number" id="orderQtyInput" min="1" max="999" value="1" inputmode="numeric" required>
+          <button type="button" id="orderQtyInc" aria-label="Tambah jumlah">+</button>
+          <span class="qty-hint" id="orderQtyHint"></span>
+        </div>
+      </div>
+
+      <div class="field">
+        <label for="orderCustomerInput">Nama / catatan <span class="optional">(opsional)</span></label>
+        <input type="text" id="orderCustomerInput" maxlength="100" placeholder="Misal: Budi, warna dominan pink" autocomplete="name">
+      </div>
+
+      <dl class="order-impact" id="orderImpact">
+        <div><dt>Stok tersedia</dt><dd id="impactCurrent">-</dd></div>
+        <div><dt>Kamu pesan</dt><dd id="impactTake">-</dd></div>
+        <div><dt>Sisa setelah pesan</dt><dd class="impact-after" id="impactAfter">-</dd></div>
+      </dl>
+
+      <div class="order-error" id="orderError" role="alert"></div>
+
+      <div class="dialog-actions">
+        <button class="btn btn-ghost" type="button" id="cancelOrderBtn">Batal</button>
+        <button class="btn btn-primary" type="submit" id="confirmOrderBtn">Pesan sekarang</button>
+      </div>
+    </form>
+  </dialog>
 
   <script src="/config.js"></script>
   <script src="/assets/agent-ui.js"></script>
@@ -145,12 +194,38 @@
       var chatForm = document.getElementById('chatForm');
       var sendBtn = document.getElementById('sendBtn');
       var clearBtn = document.getElementById('clearBtn');
+      var orderDialog = document.getElementById('orderDialog');
+      var orderForm = document.getElementById('orderForm');
+      var orderProductBox = document.getElementById('orderProductBox');
+      var orderModelSelect = document.getElementById('orderModelSelect');
+      var orderQtyInput = document.getElementById('orderQtyInput');
+      var orderQtyDec = document.getElementById('orderQtyDec');
+      var orderQtyInc = document.getElementById('orderQtyInc');
+      var orderCustomerInput = document.getElementById('orderCustomerInput');
+      var orderImpact = document.getElementById('orderImpact');
+      var impactCurrent = document.getElementById('impactCurrent');
+      var impactTake = document.getElementById('impactTake');
+      var impactAfter = document.getElementById('impactAfter');
+      var orderError = document.getElementById('orderError');
+      var cancelOrderBtn = document.getElementById('cancelOrderBtn');
+      var confirmOrderBtn = document.getElementById('confirmOrderBtn');
+      var closeOrderBtn = document.getElementById('closeOrderBtn');
+      var orderQtyHint = document.getElementById('orderQtyHint');
+      var quickReplies = document.getElementById('quickReplies');
+      var CONFIRM_LABEL = 'Pesan sekarang';
+      var isTouch = window.matchMedia('(hover: none)').matches;
       var sending = false;
+      var confirmingOrder = false;
       var conversation = [];
+      var liveStocks = [];
+      var activeOrderSelection = null;
 
       document.querySelectorAll('[data-icon]').forEach(function (node) {
         node.innerHTML = FlazzUI.icon(node.getAttribute('data-icon'), 17);
       });
+
+      var shopBotLink = document.getElementById('shopBotLink');
+      if (shopBotLink && FlazzUI.botUrl) shopBotLink.href = FlazzUI.botUrl;
 
       function scrollToBottom() {
         var scroll = document.getElementById('chatScroll');
@@ -192,6 +267,15 @@
 
       function appendRagMeta(container, data) {
         var trace = data && data.trace;
+        var hasSources = data && Array.isArray(data.sources) && data.sources.length;
+        if (!trace && !hasSources) return;
+
+        var details = document.createElement('details');
+        details.className = 'msg-sources';
+        var summary = document.createElement('summary');
+        summary.textContent = 'Lihat sumber data' + (hasSources ? ' (' + data.sources.length + ')' : '');
+        details.appendChild(summary);
+
         if (trace) {
           var traceRow = document.createElement('div');
           traceRow.className = 'msg-trace';
@@ -221,16 +305,10 @@
               FlazzUI.escapeHtml(chip.value) + '</span>';
             traceRow.appendChild(node);
           });
-          container.appendChild(traceRow);
+          details.appendChild(traceRow);
         }
 
-        if (data && Array.isArray(data.sources) && data.sources.length) {
-          var details = document.createElement('details');
-          details.className = 'msg-sources';
-          var summary = document.createElement('summary');
-          summary.textContent = data.sources.length + ' sumber data';
-          details.appendChild(summary);
-
+        if (hasSources) {
           var list = document.createElement('ul');
           list.className = 'source-list';
           var seen = new Set();
@@ -251,22 +329,27 @@
             list.appendChild(item);
           });
           details.appendChild(list);
-          container.appendChild(details);
         }
+        container.appendChild(details);
       }
 
-      function appendMessage(text, isUser, photoUrl, meta) {
+      function nowTime() {
+        return new Date().toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' });
+      }
+
+      function appendMessage(text, isUser, photoUrl, meta, options) {
+        options = options || {};
         var row = document.createElement('div');
-        row.className = 'message-row ' + (isUser ? 'user' : 'bot');
+        row.className = 'message-row ' + (isUser ? 'user' : 'bot') + (options.kind ? ' is-' + options.kind : '');
         row.innerHTML =
-          '<div class="avatar" aria-hidden="true">' + (isUser ? 'K' : 'F') + '</div>' +
+          (isUser ? '' : '<div class="avatar" aria-hidden="true">' + FlazzUI.icon('case', 15) + '</div>') +
           '<div class="msg-content">' +
-            '<div class="msg-meta">' +
-              '<span>' + (isUser ? 'Kamu' : 'Flazz Assistant') + '</span>' +
-              '<time>' + new Date().toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' }) + '</time>' +
-              (!isUser ? '<button class="msg-copy" type="button" data-copy-message>Salin</button>' : '') +
-            '</div>' +
+            (isUser ? '' : '<div class="msg-meta"><span>Flazzstore</span></div>') +
             '<div class="bubble"></div>' +
+            '<div class="msg-foot">' +
+              '<time>' + nowTime() + '</time>' +
+              (isUser ? '<span class="msg-read" aria-label="Terkirim">' + FlazzUI.icon('check', 13) + '</span>' : '<button class="msg-copy" type="button" data-copy-message>' + FlazzUI.icon('copy', 12) + '<span>Salin</span></button>') +
+            '</div>' +
           '</div>';
 
         var bubble = row.querySelector('.bubble');
@@ -281,31 +364,332 @@
           image.src = photoUrl;
           image.alt = 'Foto produk';
           image.loading = 'lazy';
+          image.width = 320;
+          image.height = 320;
           bubble.appendChild(image);
+        }
+
+        if (options.retry) {
+          var retryBtn = document.createElement('button');
+          retryBtn.type = 'button';
+          retryBtn.className = 'btn btn-ghost btn-sm retry-btn';
+          retryBtn.innerHTML = FlazzUI.icon('refresh', 13) + '<span>Coba lagi</span>';
+          retryBtn.addEventListener('click', function () {
+            row.remove();
+            submitQuery(options.retry, { resend: true });
+          });
+          bubble.appendChild(retryBtn);
         }
 
         messagesEl.appendChild(row);
 
         if (!isUser && meta) {
-          appendRagMeta(row.querySelector('.msg-content'), meta);
+          var contentCol = row.querySelector('.msg-content');
+          var foot = contentCol.querySelector('.msg-foot');
+          var holder = document.createElement('div');
+          appendProductPicks(holder, meta);
+          appendRagMeta(holder, meta);
+          while (holder.firstChild) contentCol.insertBefore(holder.firstChild, foot);
         }
 
         scrollToBottom();
         return row;
       }
 
+      async function fetchLiveStocks() {
+        try {
+          var res = await fetch(API_BASE + '/api/stocks/public', { cache: 'no-store' });
+          if (!res.ok) return liveStocks;
+          var data = await res.json();
+          if (data && Array.isArray(data.items)) {
+            liveStocks = data.items;
+            if (data.summary) {
+              document.querySelectorAll('[data-stat-units]').forEach(function (node) {
+                node.textContent = FlazzUI.formatNumber(data.summary.totalUnits);
+              });
+              document.querySelectorAll('[data-stat-models]').forEach(function (node) {
+                node.textContent = FlazzUI.formatNumber(data.summary.totalModels);
+              });
+            }
+          }
+        } catch (err) {
+          // keep previous cache
+        }
+        return liveStocks;
+      }
+
+      function findLiveStock(model) {
+        for (var i = 0; i < liveStocks.length; i++) {
+          if (liveStocks[i].model === model) return liveStocks[i];
+        }
+        return null;
+      }
+
+      function setImpactState(state) {
+        orderImpact.classList.toggle('is-error', state === 'error');
+      }
+
+      function updateOrderImpact() {
+        var model = orderModelSelect.value;
+        var stock = findLiveStock(model);
+        var current = stock ? Number(stock.total_stock) || 0 : 0;
+        var qty = Math.max(1, parseInt(orderQtyInput.value, 10) || 1);
+        var after = current - qty;
+
+        impactCurrent.textContent = FlazzUI.formatNumber(current) + ' pcs';
+        impactTake.textContent = FlazzUI.formatNumber(qty) + ' pcs';
+        orderQtyDec.disabled = qty <= 1;
+        orderQtyInc.disabled = !stock || qty >= current;
+        orderQtyHint.textContent = stock && current > 0 ? 'Maks. ' + FlazzUI.formatNumber(current) + ' pcs' : '';
+
+        if (!model || !stock) {
+          impactAfter.textContent = '-';
+          setImpactState('error');
+          confirmOrderBtn.disabled = true;
+          orderError.textContent = 'Pilih tipe HP yang masih tersedia.';
+          return;
+        }
+
+        if (current <= 0) {
+          impactAfter.textContent = 'Habis';
+          setImpactState('error');
+          confirmOrderBtn.disabled = true;
+          orderError.textContent = 'Maaf, stok ' + model + ' sedang habis.';
+          return;
+        }
+
+        if (after < 0) {
+          impactAfter.textContent = 'Tidak cukup';
+          setImpactState('error');
+          confirmOrderBtn.disabled = true;
+          orderError.textContent = 'Jumlah melebihi stok yang tersedia (' + current + ' pcs).';
+          return;
+        }
+
+        impactAfter.textContent = FlazzUI.formatNumber(after) + ' pcs';
+        setImpactState('ok');
+        confirmOrderBtn.disabled = confirmingOrder;
+        orderError.textContent = '';
+      }
+
+      function closeOrderDialog() {
+        if (typeof orderDialog.close === 'function') orderDialog.close();
+        else orderDialog.removeAttribute('open');
+      }
+
+      function productThumb(cover, alt, className) {
+        if (cover) {
+          return '<img class="' + className + '" src="' + FlazzUI.escapeHtml(cover) + '" alt="' + FlazzUI.escapeHtml(alt) +
+            '" loading="lazy" width="160" height="160">';
+        }
+        return '<span class="' + className + ' is-placeholder" aria-hidden="true">' + FlazzUI.icon('case', 26) + '</span>';
+      }
+
+      async function openOrderModal(selection) {
+        activeOrderSelection = selection;
+        orderError.textContent = '';
+        orderQtyInput.value = '1';
+        orderCustomerInput.value = '';
+        confirmOrderBtn.disabled = true;
+        confirmOrderBtn.textContent = CONFIRM_LABEL;
+        orderImpact.classList.remove('is-error');
+
+        var skuText = selection.productSku ? 'SKU ' + FlazzUI.escapeHtml(selection.productSku) + ' · ' : '';
+        orderProductBox.innerHTML =
+          productThumb(selection.cover, selection.motif, 'order-thumb') +
+          '<div class="order-prod-info">' +
+            '<div class="order-prod-title">' + FlazzUI.escapeHtml(selection.motif) + '</div>' +
+            '<div class="order-prod-sub">' + skuText + FlazzUI.escapeHtml(selection.brand || 'Flazzstore') + '</div>' +
+          '</div>';
+
+        orderModelSelect.innerHTML = '<option value="">Memuat stok terbaru…</option>';
+        orderModelSelect.disabled = true;
+        if (typeof orderDialog.showModal === 'function') {
+          orderDialog.showModal();
+        } else {
+          orderDialog.setAttribute('open', 'open');
+        }
+
+        await fetchLiveStocks();
+        orderModelSelect.disabled = false;
+
+        if (!liveStocks.length) {
+          orderModelSelect.innerHTML = '<option value="">Stok belum bisa dimuat</option>';
+          updateOrderImpact();
+          orderError.textContent = 'Gagal memuat stok. Tutup lalu coba lagi sebentar.';
+          return;
+        }
+
+        var allowed = Array.isArray(selection.compatibleStockModels) && selection.compatibleStockModels.length > 0
+          ? selection.compatibleStockModels
+          : liveStocks.map(function (item) { return item.model; });
+
+        var allowedSet = new Set(allowed);
+        var optionsList = liveStocks.filter(function (item) { return allowedSet.has(item.model); });
+        if (optionsList.length === 0) optionsList = liveStocks.slice();
+
+        optionsList.sort(function (a, b) {
+          var aAvail = Number(a.total_stock) > 0 ? 1 : 0;
+          var bAvail = Number(b.total_stock) > 0 ? 1 : 0;
+          if (aAvail !== bAvail) return bAvail - aAvail;
+          return a.model.localeCompare(b.model);
+        });
+
+        orderModelSelect.innerHTML = optionsList.map(function (item) {
+          var total = Number(item.total_stock) || 0;
+          var label = item.model + (total <= 0 ? ' — Habis' : ' — sisa ' + FlazzUI.formatNumber(total));
+          return '<option value="' + FlazzUI.escapeHtml(item.model) + '"' + (total <= 0 ? ' disabled' : '') + '>' +
+            FlazzUI.escapeHtml(label) + '</option>';
+        }).join('');
+
+        if (selection.defaultModel && optionsList.some(function (it) { return it.model === selection.defaultModel; })) {
+          orderModelSelect.value = selection.defaultModel;
+        } else {
+          var firstAvail = optionsList.find(function (it) { return Number(it.total_stock) > 0; });
+          if (firstAvail) orderModelSelect.value = firstAvail.model;
+        }
+
+        updateOrderImpact();
+      }
+
+      function stockBadge(total) {
+        if (total <= 0) return '<span class="stock-badge is-out">Habis</span>';
+        if (total <= 5) return '<span class="stock-badge is-low">Sisa ' + FlazzUI.formatNumber(total) + '</span>';
+        return '<span class="stock-badge is-ok">Ready ' + FlazzUI.formatNumber(total) + '</span>';
+      }
+
+      function appendProductPicks(container, data) {
+        var products = Array.isArray(data.matchedProducts) ? data.matchedProducts : [];
+        var stocks = Array.isArray(data.matchedStocks) ? data.matchedStocks : [];
+        if (products.length === 0 && stocks.length === 0) return;
+
+        var defaultModel = stocks.length === 1 ? stocks[0].model : '';
+        var wrap = document.createElement('div');
+        wrap.className = 'product-picks';
+
+        var label = document.createElement('div');
+        label.className = 'product-picks-label';
+        label.textContent = products.length > 0 ? 'Produk yang cocok' : 'Stok yang tersedia';
+        wrap.appendChild(label);
+
+        var rail = document.createElement('div');
+        rail.className = 'product-rail' + (products.length > 0 ? '' : ' is-stock');
+        wrap.appendChild(rail);
+
+        if (products.length > 0) {
+          products.slice(0, 6).forEach(function (prod) {
+            var card = document.createElement('article');
+            card.className = 'product-card';
+
+            var compatCount = Array.isArray(prod.compatibleStockModels) ? prod.compatibleStockModels.length : 0;
+            var fitHint = defaultModel
+              ? 'Untuk ' + defaultModel
+              : (compatCount > 0 ? 'Cocok untuk ' + compatCount + ' tipe' : 'Pilih tipe saat pesan');
+
+            card.innerHTML =
+              '<div class="product-media">' + productThumb(prod.cover, prod.motif, 'product-img') + '</div>' +
+              '<div class="product-body">' +
+                '<h3 class="product-title" title="' + FlazzUI.escapeHtml(prod.motif) + '">' + FlazzUI.escapeHtml(prod.motif) + '</h3>' +
+                '<p class="product-fit">' + FlazzUI.escapeHtml(fitHint) + '</p>' +
+                (prod.sku ? '<p class="product-sku">' + FlazzUI.escapeHtml(prod.sku) + '</p>' : '') +
+              '</div>' +
+              '<button class="btn btn-primary btn-pick" type="button">' + FlazzUI.icon('plus', 14) + '<span>Pesan</span></button>';
+
+            card.querySelector('.btn-pick').addEventListener('click', function () {
+              openOrderModal({
+                productId: prod.id,
+                productSku: prod.sku,
+                motif: prod.motif,
+                brand: prod.brand,
+                cover: prod.cover,
+                compatibleStockModels: prod.compatibleStockModels,
+                defaultModel: defaultModel
+              });
+            });
+
+            rail.appendChild(card);
+          });
+        } else {
+          stocks.slice(0, 4).forEach(function (stockItem) {
+            var card = document.createElement('article');
+            card.className = 'stock-card';
+            var total = Number(stockItem.total_stock) || 0;
+            card.innerHTML =
+              '<span class="stock-card-icon" aria-hidden="true">' + FlazzUI.icon('phone', 18) + '</span>' +
+              '<div class="stock-card-info">' +
+                '<h3 class="product-title">' + FlazzUI.escapeHtml(stockItem.model) + '</h3>' +
+                stockBadge(total) +
+              '</div>' +
+              '<button class="btn btn-primary btn-pick" type="button"' + (total <= 0 ? ' disabled' : '') + '>' +
+                (total <= 0 ? 'Habis' : 'Pesan') +
+              '</button>';
+
+            var btn = card.querySelector('.btn-pick');
+            if (total > 0) {
+              btn.addEventListener('click', function () {
+                openOrderModal({
+                  productId: '',
+                  productSku: '',
+                  motif: 'Casing Custom / Polos',
+                  brand: stockItem.model,
+                  cover: '',
+                  compatibleStockModels: [stockItem.model],
+                  defaultModel: stockItem.model
+                });
+              });
+            }
+            rail.appendChild(card);
+          });
+        }
+
+        container.appendChild(wrap);
+      }
+
       function appendTyping() {
         var row = document.createElement('div');
         row.className = 'message-row bot';
         row.innerHTML =
-          '<div class="avatar" aria-hidden="true">F</div>' +
+          '<div class="avatar" aria-hidden="true">' + FlazzUI.icon('case', 15) + '</div>' +
           '<div class="msg-content">' +
-            '<div class="msg-meta"><span>Flazz Assistant</span><time>sekarang</time></div>' +
-            '<div class="bubble"><span class="typing" aria-label="Sedang mencari data"><i></i><i></i><i></i></span> Sedang mencari data…</div>' +
+            '<div class="msg-meta"><span>Flazzstore</span></div>' +
+            '<div class="bubble bubble--typing" role="status"><span class="typing" aria-hidden="true"><i></i><i></i><i></i></span><span class="typing-text">Lagi cek stok & katalog…</span></div>' +
           '</div>';
         messagesEl.appendChild(row);
         scrollToBottom();
         return row;
+      }
+
+      function appendReceipt(ord, item, cover) {
+        var row = document.createElement('div');
+        row.className = 'message-row bot';
+        var noteHtml = ord.note ? '<div class="receipt-line"><span>Catatan</span><b>' + FlazzUI.escapeHtml(ord.note) + '</b></div>' : '';
+        row.innerHTML =
+          '<div class="avatar" aria-hidden="true">' + FlazzUI.icon('case', 15) + '</div>' +
+          '<div class="msg-content">' +
+            '<div class="msg-meta"><span>Flazzstore</span></div>' +
+            '<div class="receipt-card">' +
+              '<div class="receipt-head">' +
+                '<span class="receipt-check" aria-hidden="true">' + FlazzUI.icon('check', 18) + '</span>' +
+                '<div><strong>Pesanan berhasil dibuat</strong><span>ID <code>' + FlazzUI.escapeHtml(ord.id) + '</code></span></div>' +
+              '</div>' +
+              '<div class="receipt-product">' +
+                productThumb(cover, ord.product_motif, 'order-thumb') +
+                '<div class="order-prod-info">' +
+                  '<div class="order-prod-title">' + FlazzUI.escapeHtml(ord.product_motif) + '</div>' +
+                  '<div class="order-prod-sub">' + FlazzUI.escapeHtml(ord.model) + (ord.product_sku ? ' · SKU ' + FlazzUI.escapeHtml(ord.product_sku) : '') + '</div>' +
+                '</div>' +
+                '<b class="receipt-qty">×' + FlazzUI.formatNumber(ord.quantity) + '</b>' +
+              '</div>' +
+              '<div class="receipt-lines">' +
+                '<div class="receipt-line"><span>Sisa stok ' + FlazzUI.escapeHtml(ord.model) + '</span><b>' + FlazzUI.formatNumber(item.total_stock) + ' pcs</b></div>' +
+                noteHtml +
+              '</div>' +
+              '<p class="receipt-foot">Pesanan sudah tercatat dan tersinkron ke admin & bot Telegram.</p>' +
+            '</div>' +
+            '<div class="msg-foot"><time>' + nowTime() + '</time></div>' +
+          '</div>';
+        messagesEl.appendChild(row);
+        scrollToBottom();
       }
 
       function autoResize() {
@@ -316,19 +700,22 @@
       function resetComposer() {
         inputEl.value = '';
         inputEl.style.height = 'auto';
-        sendBtn.disabled = false;
+        sendBtn.disabled = true;
       }
 
-      async function submitQuery(text) {
+      async function submitQuery(text, opts) {
         var query = String(text || '').trim();
         if (!query || sending) return;
+        var resend = opts && opts.resend;
 
         sending = true;
         sendBtn.disabled = true;
         showWelcome(false);
-        appendMessage(query, true);
-        var historyForRequest = conversation.slice(-6);
-        conversation.push({ role: 'user', content: query });
+        if (!resend) {
+          appendMessage(query, true);
+          conversation.push({ role: 'user', content: query });
+        }
+        var historyForRequest = conversation.slice(-7, -1);
 
         inputEl.value = '';
         inputEl.style.height = 'auto';
@@ -346,15 +733,15 @@
             conversation.push({ role: 'assistant', content: data.answer });
             appendMessage(data.answer, false, data.topProductPhoto, data);
           } else {
-            appendMessage('Maaf, terjadi kesalahan: ' + (data.error || 'Unknown error'), false);
+            appendMessage('Maaf, ada kendala saat memproses pesanmu' + (data.error ? ' (' + FlazzUI.escapeHtml(data.error) + ')' : '') + '.', false, null, null, { kind: 'error', retry: query });
           }
         } catch (error) {
           typing.remove();
-          appendMessage('Gagal terhubung ke backend Cloudflare. Coba lagi sebentar.', false);
+          appendMessage('Koneksi ke toko sedang terganggu. Coba kirim ulang ya.', false, null, null, { kind: 'error', retry: query });
         } finally {
           sending = false;
-          sendBtn.disabled = false;
-          inputEl.focus();
+          sendBtn.disabled = !inputEl.value.trim();
+          if (!isTouch) inputEl.focus();
         }
       }
 
@@ -367,15 +754,23 @@
         conversation = [];
         resetComposer();
         showWelcome(true);
-        inputEl.focus();
+        if (!isTouch) inputEl.focus();
       }
+
+      quickReplies.addEventListener('click', function (event) {
+        var chip = event.target.closest('[data-quick]');
+        if (chip) submitQuery(chip.getAttribute('data-quick'));
+      });
 
       chatForm.addEventListener('submit', function (event) {
         event.preventDefault();
         submitQuery(inputEl.value);
       });
 
-      inputEl.addEventListener('input', autoResize);
+      inputEl.addEventListener('input', function () {
+        autoResize();
+        sendBtn.disabled = sending || !inputEl.value.trim();
+      });
       inputEl.addEventListener('keydown', function (event) {
         if (event.key === 'Enter' && !event.shiftKey) {
           event.preventDefault();
@@ -392,11 +787,93 @@
 
       clearBtn.addEventListener('click', newChat);
 
+      orderModelSelect.addEventListener('change', updateOrderImpact);
+      orderQtyInput.addEventListener('input', updateOrderImpact);
+      orderQtyDec.addEventListener('click', function () {
+        var cur = Math.max(1, parseInt(orderQtyInput.value, 10) || 1);
+        orderQtyInput.value = String(Math.max(1, cur - 1));
+        updateOrderImpact();
+      });
+      orderQtyInc.addEventListener('click', function () {
+        var cur = Math.max(1, parseInt(orderQtyInput.value, 10) || 1);
+        var stock = findLiveStock(orderModelSelect.value);
+        var max = stock ? Math.max(1, Number(stock.total_stock) || 1) : 99;
+        orderQtyInput.value = String(Math.min(max, cur + 1));
+        updateOrderImpact();
+      });
+      cancelOrderBtn.addEventListener('click', closeOrderDialog);
+      closeOrderBtn.addEventListener('click', closeOrderDialog);
+      orderDialog.addEventListener('click', function (event) {
+        if (event.target === orderDialog && !confirmingOrder) closeOrderDialog();
+      });
+
+      orderForm.addEventListener('submit', async function (event) {
+        event.preventDefault();
+        if (!activeOrderSelection || confirmingOrder) return;
+
+        var model = orderModelSelect.value;
+        var qty = Math.max(1, parseInt(orderQtyInput.value, 10) || 1);
+        var noteText = orderCustomerInput.value.trim();
+
+        confirmingOrder = true;
+        confirmOrderBtn.disabled = true;
+        confirmOrderBtn.innerHTML = '<span class="spinner" aria-hidden="true"></span><span>Memproses…</span>';
+        orderError.textContent = '';
+
+        try {
+          var res = await fetch(API_BASE + '/api/orders/confirm', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              productId: activeOrderSelection.productId || '',
+              productSku: activeOrderSelection.productSku || '',
+              productMotif: activeOrderSelection.motif || 'Casing Custom / Polos',
+              model: model,
+              quantity: qty,
+              note: noteText
+            })
+          });
+          var data = await res.json();
+          if (!res.ok || !data.ok) {
+            orderError.textContent = (data && data.error) || 'Pesanan belum berhasil. Coba lagi ya.';
+            confirmOrderBtn.disabled = false;
+            confirmOrderBtn.textContent = CONFIRM_LABEL;
+            await fetchLiveStocks();
+            updateOrderImpact();
+            return;
+          }
+
+          closeOrderDialog();
+
+          if (data.summary) {
+            document.querySelectorAll('[data-stat-units]').forEach(function (node) {
+              node.textContent = FlazzUI.formatNumber(data.summary.totalUnits);
+            });
+          }
+          fetchLiveStocks();
+
+          var ord = data.order;
+          var item = data.item;
+          appendReceipt(ord, item, activeOrderSelection.cover || '');
+          FlazzUI.toast('Pesanan ' + ord.id + ' berhasil dibuat.', 'success');
+          conversation.push({
+            role: 'assistant',
+            content: 'Pesanan ' + ord.id + ' (' + ord.product_motif + ' - ' + ord.model + ' x' + ord.quantity + ') dikonfirmasi. Sisa stok: ' + item.total_stock + ' unit.'
+          });
+        } catch (err) {
+          orderError.textContent = 'Koneksi terputus. Coba lagi sebentar.';
+          confirmOrderBtn.disabled = false;
+          confirmOrderBtn.textContent = CONFIRM_LABEL;
+        } finally {
+          confirmingOrder = false;
+        }
+      });
+
       messagesEl.addEventListener('click', function (event) {
         var copyButton = event.target.closest('[data-copy-message]');
         if (!copyButton) return;
         var bubble = copyButton.closest('.msg-content').querySelector('.bubble');
-        if (bubble) FlazzUI.copyText(bubble.innerText);
+        if (bubble) FlazzUI.copyText(bubble.innerText.replace(/\s*Coba lagi\s*$/, ''));
       });
 
       window.addEventListener('flazz:new-chat', newChat);
@@ -426,7 +903,8 @@
         history.replaceState(null, '', window.location.pathname);
       }
 
-      inputEl.focus();
+      sendBtn.disabled = true;
+      if (!isTouch) inputEl.focus();
     })();
   </script>
 </body>

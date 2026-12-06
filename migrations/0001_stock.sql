@@ -28,3 +28,25 @@ CREATE TABLE IF NOT EXISTS stock_mutations (
 
 CREATE INDEX IF NOT EXISTS idx_stock_mutations_model ON stock_mutations (model);
 CREATE INDEX IF NOT EXISTS idx_stock_mutations_created ON stock_mutations (created_at);
+
+CREATE TABLE IF NOT EXISTS product_orders (
+  id TEXT PRIMARY KEY,
+  channel TEXT NOT NULL DEFAULT 'web',
+  chat_id TEXT NOT NULL DEFAULT '',
+  actor TEXT NOT NULL DEFAULT 'pelanggan',
+  product_id TEXT NOT NULL DEFAULT '',
+  product_sku TEXT NOT NULL DEFAULT '',
+  product_motif TEXT NOT NULL DEFAULT '',
+  product_cover TEXT NOT NULL DEFAULT '',
+  model TEXT NOT NULL DEFAULT '',
+  quantity INTEGER NOT NULL DEFAULT 1,
+  note TEXT NOT NULL DEFAULT '',
+  status TEXT NOT NULL DEFAULT 'pending',
+  previous_stock INTEGER,
+  new_stock INTEGER,
+  created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  confirmed_at TEXT
+);
+
+CREATE INDEX IF NOT EXISTS idx_product_orders_status ON product_orders (status);
+CREATE INDEX IF NOT EXISTS idx_product_orders_created ON product_orders (created_at);

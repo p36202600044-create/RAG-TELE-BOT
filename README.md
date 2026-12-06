@@ -9,6 +9,8 @@
 - **Web Chat / Uji RAG**: [rag-tele.vercel.app](https://rag-tele.vercel.app/)
 - **Monitoring Stok**: [rag-tele.vercel.app/monitor](https://rag-tele.vercel.app/monitor) — login admin (HTTP Basic Auth)
 - **Prompt Lab (Vercel)**: [rag-tele.vercel.app](https://rag-tele.vercel.app/) — uji lima prompt tugas dari browser
+- **Laporan Lengkap PDF (Research GAP & Limitasi Sistem)**: [`LAPORAN_ANALISIS_GAP_RISET_RAG.pdf`](./LAPORAN_ANALISIS_GAP_RISET_RAG.pdf) — Dokumen PDF Resmi 8 Halaman
+- **Laporan Lengkap HTML (Siap Cetak)**: [`LAPORAN_ANALISIS_GAP_RISET_RAG.html`](./LAPORAN_ANALISIS_GAP_RISET_RAG.html)
 - **Literature GAP Matrix (MD)**: [`LITERATURE_GAP_MATRIX.md`](./LITERATURE_GAP_MATRIX.md)
 - **GAP Matrix (Spreadsheet CSV)**: [`data/literature_gap_matrix.csv`](./data/literature_gap_matrix.csv)
 - **Matriks Kriteria Komparatif (CSV)**: [`data/feature_comparison_matrix.csv`](./data/feature_comparison_matrix.csv)
@@ -28,6 +30,10 @@ Untuk memenuhi instruksi tugas perkuliahan **Fakultas Teknik Universitas Dian Nu
 ```bash
 # Generate seluruh matriks (Markdown, CSV, HTML, Kulino Doc)
 python3 scripts/pipeline_gap_matrix.py --generate
+
+# Generate Laporan Resmi PDF 8 Halaman (Research GAP & Limitasi Sistem)
+npm run report:pdf
+# atau: python3 scripts/generate_gap_report_pdf.py
 
 # Query interaktif berbasis RAG terhadap literatur ilmiah
 python3 scripts/pipeline_gap_matrix.py --query "Bagaimana mengatasi sinkronisasi stok realtime e-commerce pada RAG?"

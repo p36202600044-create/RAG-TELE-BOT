@@ -1,5 +1,16 @@
-import { Env, RagResponse, StockItem, StockMap, ProductItem } from "./types";
-import { ensureStockDb, getStockMap } from "./stock";
+import {
+  Env,
+  RagResponse,
+  SelectableProduct,
+  StockItem,
+  StockMap,
+  ProductItem,
+} from "./types";
+import {
+  ensureStockDb,
+  getStockMap,
+  mapProductVarsToStockModels,
+} from "./stock";
 import knowledgeBase from "../data/knowledge_base_compact.json";
 
 interface CompactKB {
@@ -30,40 +41,100 @@ function tokenize(text: string): string[] {
 }
 
 /**
- * Direct check for iPhone models mentioned in query
+ * Direct check for iPhone models mentioned in query.
+ * Consumes matched spans longest-first so "iPhone 15 Pro Max" does not also
+ * trigger "iPhone 15 Pro" and "iPhone 15", while "iPhone 11 dan 13" still
+ * matches both.
  */
 export function findMatchingStock(
   query: string,
   stock: StockMap = kb.stock
 ): StockItem[] {
-  const qLower = query.toLowerCase();
+  let remaining = query
+    .toLowerCase()
+    .replace(/\biphone(?=\d|x)/g, "iphone ")
+    .replace(/\b(\d{1,2})\s*pm\b/g, "$1 pro max")
+    .replace(/\bmagsafe\b/g, "magsf")
+    .replace(/[\/\-_]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+
   const matched: StockItem[] = [];
+  const matchedModels = new Set<string>();
 
-  // Sort model names by length descending to match specific ones first (e.g. "iPhone 14 Pro Max" before "iPhone 14")
-  const models = Object.keys(stock).sort((a, b) => b.length - a.length);
+  type CandidatePattern = { model: string; phrase: string };
+  const patterns: CandidatePattern[] = [];
 
-  for (const model of models) {
-    const mLower = model.toLowerCase();
-    // Normalize spaces and slashes
-    const mNorm = mLower.replace(/\s+/g, " ");
-    const qNorm = qLower.replace(/[\/\-_]/g, " ").replace(/\s+/g, " ");
+  for (const model of Object.keys(stock)) {
+    const mNorm = model
+      .toLowerCase()
+      .replace(/[\/\-_]+/g, " ")
+      .replace(/\s+/g, " ")
+      .trim();
+    patterns.push({ model, phrase: mNorm });
 
-    if (qNorm.includes(mNorm)) {
-      matched.push(stock[model]);
-      continue;
+    const shortModel = mNorm.replace(/^iphone\s+/, "").trim();
+    if (shortModel.length >= 2) {
+      patterns.push({ model, phrase: shortModel });
     }
 
-    // Try without "iphone" prefix (e.g. user just types "14 pro max" or "xr" or "13 mini")
-    const shortModel = mLower.replace(/^iphone\s*/, "").trim();
-    if (shortModel.length >= 2) {
-      const pattern = new RegExp(`\\b${shortModel.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\b`, "i");
-      if (pattern.test(qNorm)) {
-        matched.push(stock[model]);
+    // Handle slash-combined stock models like "iPhone 12/12 Pro", "iPhone X / XS", "iPhone 16e / 17e"
+    if (model.includes("/")) {
+      const parts = model
+        .replace(/^iphone\s*/i, "")
+        .split("/")
+        .map((p) => p.toLowerCase().replace(/\s+/g, " ").trim())
+        .filter((p) => p.length >= 1);
+      for (const part of parts) {
+        patterns.push({ model, phrase: `iphone ${part}` });
+        if (part.length >= 2) {
+          patterns.push({ model, phrase: part });
+        }
       }
     }
   }
 
+  // Sort longest phrases first so specific models always match before shorter prefixes
+  patterns.sort((a, b) => b.phrase.length - a.phrase.length);
+
+  for (const { model, phrase } of patterns) {
+    if (matchedModels.has(model)) continue;
+    const escaped = phrase.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const regex = new RegExp(`(?<![a-z0-9])${escaped}(?![a-z0-9])`, "i");
+    if (regex.test(remaining)) {
+      matched.push(stock[model]);
+      matchedModels.add(model);
+      remaining = remaining.replace(regex, " ").replace(/\s+/g, " ").trim();
+    }
+  }
+
   return matched;
+}
+
+export function findProductByIdOrSku(idOrSku: string): ProductItem | null {
+  const target = String(idOrSku || "").trim().toLowerCase();
+  if (!target) return null;
+  const targetCleanSku = cleanSku(target).toLowerCase();
+  for (const p of kb.products) {
+    if (String(p.id).toLowerCase() === target) return p;
+    if (p.sku && cleanSku(p.sku).toLowerCase() === targetCleanSku) return p;
+  }
+  return null;
+}
+
+export function toSelectableProduct(
+  p: ProductItem,
+  stockMap: StockMap
+): SelectableProduct {
+  return {
+    id: p.id,
+    sku: p.sku ? cleanSku(p.sku) : "",
+    motif: productMotif(p.name),
+    name: p.name,
+    brand: displayBrand(p.brand, p.name),
+    cover: p.cover && p.cover.startsWith("http") ? p.cover : undefined,
+    compatibleStockModels: mapProductVarsToStockModels(p.vars || [], stockMap),
+  };
 }
 
 /**
@@ -141,7 +212,14 @@ export async function processRagQuery(
   let sources: Array<{ id: string; title: string; type: string; score?: number }> = [];
   const sourceKeys = new Set<string>();
   const seenProductKeys = new Set<string>();
+  const selectableProducts: SelectableProduct[] = [];
   let topPhoto: string | undefined = undefined;
+
+  function addSelectableProduct(p: ProductItem | null | undefined) {
+    if (!p || selectableProducts.length >= 3) return;
+    if (selectableProducts.some((item) => item.id === p.id)) return;
+    selectableProducts.push(toSelectableProduct(p, stockMap));
+  }
   let vectorMatches = 0;
   let productMatches = 0;
   let aiGenerated = false;
@@ -278,6 +356,10 @@ export async function processRagQuery(
             if (!topPhoto && meta.cover_image) {
               topPhoto = meta.cover_image;
             }
+            const catalogMatch =
+              findProductByIdOrSku(String(meta.product_id || "")) ||
+              findProductByIdOrSku(String(meta.sku || ""));
+            addSelectableProduct(catalogMatch);
             addSource({
               id: match.id,
               title: motif || meta.sku || match.id,
@@ -309,6 +391,7 @@ export async function processRagQuery(
     if (!topPhoto && p.cover) {
       topPhoto = p.cover;
     }
+    addSelectableProduct(p);
     addSource({
       id: p.id,
       title: motif,
@@ -424,6 +507,8 @@ Ada tipe atau motif lain yang ingin dicek?`;
   return {
     answer,
     topProductPhoto: topPhoto,
+    matchedProducts: selectableProducts,
+    matchedStocks,
     sources,
     trace: {
       stockSource: stockDbReady ? "d1" : "snapshot",
