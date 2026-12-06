@@ -3453,6 +3453,15 @@ body.shop .btn-primary:active:not(:disabled) {
   color: var(--text);
   text-align: right;
   font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+  white-space: pre-line;
+}
+
+body.shop .order-sheet textarea {
+  min-height: 76px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  font-size: 15px;
 }
 
 .receipt-foot {

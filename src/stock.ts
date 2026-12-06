@@ -63,6 +63,9 @@ const SCHEMA_STATEMENTS = [
   `CREATE INDEX IF NOT EXISTS idx_product_orders_created ON product_orders (created_at)`,
 ];
 
+// Columns added after product_orders shipped; ALTER fails harmlessly once they exist.
+const ORDER_CONTACT_COLUMNS = ["customer_name", "contact", "address"];
+
 let schemaReady = false;
 
 /**
@@ -101,6 +104,11 @@ export async function ensureStockDb(env: Env): Promise<boolean> {
   try {
     for (const sql of SCHEMA_STATEMENTS) {
       await env.DB.prepare(sql).run();
+    }
+    for (const col of ORDER_CONTACT_COLUMNS) {
+      await env.DB.prepare(
+        `ALTER TABLE product_orders ADD COLUMN ${col} TEXT NOT NULL DEFAULT ''`
+      ).run().catch(() => {});
     }
 
     const countRow = await env.DB
@@ -549,6 +557,9 @@ function rowToOrder(row: any): ProductOrder {
     model: String(row.model || ""),
     quantity: Number(row.quantity) || 1,
     note: String(row.note || ""),
+    customer_name: String(row.customer_name || ""),
+    contact: String(row.contact || ""),
+    address: String(row.address || ""),
     status:
       row.status === "confirmed" || row.status === "cancelled"
         ? row.status
@@ -577,6 +588,9 @@ export interface CreateOrderInput {
   model?: string;
   quantity?: number;
   note?: string;
+  customerName?: string;
+  contact?: string;
+  address?: string;
 }
 
 export async function createPendingOrder(
@@ -600,13 +614,16 @@ export async function createPendingOrder(
   const model = (input.model || "").trim().slice(0, 80);
   const note = (input.note || "").trim().slice(0, 200);
   const chatId = String(input.chatId || "").trim().slice(0, 60);
+  const customerName = (input.customerName || "").trim().slice(0, 80);
+  const contact = (input.contact || "").trim().slice(0, 120);
+  const address = (input.address || "").trim().slice(0, 500);
 
   await env.DB!.prepare(
     `INSERT INTO product_orders
-       (id, channel, chat_id, actor, product_id, product_sku, product_motif, product_cover, model, quantity, note, status, created_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?)`
+       (id, channel, chat_id, actor, product_id, product_sku, product_motif, product_cover, model, quantity, note, customer_name, contact, address, status, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?)`
   )
-    .bind(id, input.channel, chatId, actor, productId, sku, motif, cover, model, qty, note, now)
+    .bind(id, input.channel, chatId, actor, productId, sku, motif, cover, model, qty, note, customerName, contact, address, now)
     .run();
 
   return {
@@ -621,6 +638,9 @@ export async function createPendingOrder(
     model,
     quantity: qty,
     note,
+    customer_name: customerName,
+    contact,
+    address,
     status: "pending",
     previous_stock: null,
     new_stock: null,

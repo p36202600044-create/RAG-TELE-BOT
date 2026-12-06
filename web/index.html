@@ -162,8 +162,24 @@
       </div>
 
       <div class="field">
-        <label for="orderCustomerInput">Nama / catatan <span class="optional">(opsional)</span></label>
-        <input type="text" id="orderCustomerInput" maxlength="100" placeholder="Misal: Budi, warna dominan pink" autocomplete="name">
+        <label for="orderCustomerInput">Nama penerima</label>
+        <input type="text" id="orderCustomerInput" name="name" maxlength="60" minlength="2" placeholder="Misal: Budi Santoso" autocomplete="name" required>
+      </div>
+
+      <div class="field">
+        <label for="orderContactInput">WhatsApp / email</label>
+        <input type="text" id="orderContactInput" name="contact" maxlength="120" placeholder="08xxxxxxxxxx atau nama@email.com" autocomplete="tel" inputmode="email" required>
+        <small>Untuk konfirmasi pesanan &amp; info pengiriman.</small>
+      </div>
+
+      <div class="field">
+        <label for="orderAddressInput">Alamat pengiriman</label>
+        <textarea id="orderAddressInput" name="address" rows="3" maxlength="500" minlength="10" placeholder="Jalan, nomor rumah, RT/RW, kelurahan, kota, kode pos" autocomplete="street-address" required></textarea>
+      </div>
+
+      <div class="field">
+        <label for="orderNoteInput">Catatan <span class="optional">(opsional)</span></label>
+        <input type="text" id="orderNoteInput" maxlength="200" placeholder="Misal: warna dominan pink">
       </div>
 
       <dl class="order-impact" id="orderImpact">
@@ -202,6 +218,9 @@
       var orderQtyDec = document.getElementById('orderQtyDec');
       var orderQtyInc = document.getElementById('orderQtyInc');
       var orderCustomerInput = document.getElementById('orderCustomerInput');
+      var orderContactInput = document.getElementById('orderContactInput');
+      var orderAddressInput = document.getElementById('orderAddressInput');
+      var orderNoteInput = document.getElementById('orderNoteInput');
       var orderImpact = document.getElementById('orderImpact');
       var impactCurrent = document.getElementById('impactCurrent');
       var impactTake = document.getElementById('impactTake');
@@ -489,7 +508,12 @@
         activeOrderSelection = selection;
         orderError.textContent = '';
         orderQtyInput.value = '1';
-        orderCustomerInput.value = '';
+        orderNoteInput.value = '';
+        var savedBuyer = {};
+        try { savedBuyer = JSON.parse(localStorage.getItem('flazz-buyer') || '{}') || {}; } catch (e) {}
+        orderCustomerInput.value = savedBuyer.name || '';
+        orderContactInput.value = savedBuyer.contact || '';
+        orderAddressInput.value = savedBuyer.address || '';
         confirmOrderBtn.disabled = true;
         confirmOrderBtn.textContent = CONFIRM_LABEL;
         orderImpact.classList.remove('is-error');
@@ -663,6 +687,10 @@
         var row = document.createElement('div');
         row.className = 'message-row bot';
         var noteHtml = ord.note ? '<div class="receipt-line"><span>Catatan</span><b>' + FlazzUI.escapeHtml(ord.note) + '</b></div>' : '';
+        var buyerHtml =
+          (ord.customer_name ? '<div class="receipt-line"><span>Penerima</span><b>' + FlazzUI.escapeHtml(ord.customer_name) + '</b></div>' : '') +
+          (ord.contact ? '<div class="receipt-line"><span>Kontak</span><b>' + FlazzUI.escapeHtml(ord.contact) + '</b></div>' : '') +
+          (ord.address ? '<div class="receipt-line"><span>Alamat</span><b>' + FlazzUI.escapeHtml(ord.address) + '</b></div>' : '');
         row.innerHTML =
           '<div class="avatar" aria-hidden="true">' + FlazzUI.icon('case', 15) + '</div>' +
           '<div class="msg-content">' +
@@ -682,9 +710,10 @@
               '</div>' +
               '<div class="receipt-lines">' +
                 '<div class="receipt-line"><span>Sisa stok ' + FlazzUI.escapeHtml(ord.model) + '</span><b>' + FlazzUI.formatNumber(item.total_stock) + ' pcs</b></div>' +
+                buyerHtml +
                 noteHtml +
               '</div>' +
-              '<p class="receipt-foot">Pesanan sudah tercatat dan tersinkron ke admin & bot Telegram.</p>' +
+              '<p class="receipt-foot">Admin akan menghubungi kontakmu untuk konfirmasi pembayaran &amp; pengiriman.</p>' +
             '</div>' +
             '<div class="msg-foot"><time>' + nowTime() + '</time></div>' +
           '</div>';
@@ -813,7 +842,19 @@
 
         var model = orderModelSelect.value;
         var qty = Math.max(1, parseInt(orderQtyInput.value, 10) || 1);
-        var noteText = orderCustomerInput.value.trim();
+        var noteText = orderNoteInput.value.trim();
+        var customerName = orderCustomerInput.value.trim();
+        var contactText = orderContactInput.value.trim();
+        var addressText = orderAddressInput.value.trim();
+        var compactContact = contactText.replace(/[\s.-]/g, '');
+        if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(contactText) && !/^\+?\d{9,15}$/.test(compactContact)) {
+          orderError.textContent = 'Isi nomor WhatsApp atau email yang valid.';
+          orderContactInput.focus();
+          return;
+        }
+        try {
+          localStorage.setItem('flazz-buyer', JSON.stringify({ name: customerName, contact: contactText, address: addressText }));
+        } catch (e) {}
 
         confirmingOrder = true;
         confirmOrderBtn.disabled = true;
@@ -830,6 +871,9 @@
               productMotif: activeOrderSelection.motif || 'Casing Custom / Polos',
               model: model,
               quantity: qty,
+              customerName: customerName,
+              contact: contactText,
+              address: addressText,
               note: noteText
             })
           });

@@ -1223,11 +1223,27 @@ export default {
           (catalogProduct ? productMotif(catalogProduct.name) : "Casing Custom / Polos");
         const customerName =
           typeof body.customerName === "string" ? body.customerName.trim().slice(0, 60) : "";
+        const contact = typeof body.contact === "string" ? body.contact.trim().slice(0, 120) : "";
+        const address = typeof body.address === "string" ? body.address.trim().slice(0, 500) : "";
         const note = typeof body.note === "string" ? body.note.trim().slice(0, 200) : "";
+        const isEmail = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(contact);
+        const isPhone = /^\+?\d{9,15}$/.test(contact.replace(/[\s.-]/g, ""));
+        if (customerName.length < 2) {
+          return json({ ok: false, error: "Isi nama penerima." }, 400);
+        }
+        if (!isEmail && !isPhone) {
+          return json({ ok: false, error: "Isi nomor WhatsApp atau email yang valid untuk konfirmasi." }, 400);
+        }
+        if (address.length < 10) {
+          return json({ ok: false, error: "Isi alamat pengiriman lengkap (jalan, kota, kode pos)." }, 400);
+        }
 
         const result = await createAndConfirmOrder(env, {
           channel: "web",
-          actor: customerName ? `web:${customerName}` : "web-user",
+          actor: `web:${customerName}`,
+          customerName,
+          contact,
+          address,
           productId: catalogProduct?.id || productId,
           productSku: catalogProduct?.sku || productSku,
           productMotif: motif,

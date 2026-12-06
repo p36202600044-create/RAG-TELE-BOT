@@ -155,6 +155,9 @@ export interface ProductOrder {
   model: string;
   quantity: number;
   note: string;
+  customer_name: string;
+  contact: string;
+  address: string;
   status: "pending" | "confirmed" | "cancelled";
   previous_stock: number | null;
   new_stock: number | null;
