@@ -6,8 +6,11 @@
 
   var API_BASE = (window.FLAZZ_API_BASE || '').replace(/\/$/, '');
   var BOT_URL = window.FLAZZ_BOT_URL || 'https://t.me/ragteleshofiyanbot';
-  var THEME_KEY = 'flazz-agent-theme';
   var PAGE = document.body.getAttribute('data-page') || 'chat';
+  var IS_SHOP = PAGE === 'chat';
+  // Toko (chat) dan admin menyimpan tema terpisah agar tidak saling menimpa.
+  var THEME_KEY = IS_SHOP ? 'flazz-shop-theme' : 'flazz-admin-theme';
+  var DEFAULT_THEME = IS_SHOP ? 'light' : 'dark';
 
   var state = {
     initialized: false,
@@ -18,7 +21,7 @@
     paletteIndex: 0,
     gPending: false,
     gTimer: null,
-    theme: 'dark'
+    theme: DEFAULT_THEME
   };
 
   var ICONS = {
@@ -119,9 +122,9 @@
   }
 
   function initTheme() {
-    var theme = 'dark';
+    var theme = DEFAULT_THEME;
     try {
-      theme = localStorage.getItem(THEME_KEY) || document.documentElement.getAttribute('data-theme') || 'dark';
+      theme = localStorage.getItem(THEME_KEY) || document.documentElement.getAttribute('data-theme') || DEFAULT_THEME;
     } catch (error) { /* private mode */ }
     applyTheme(theme, false);
   }
@@ -144,7 +147,7 @@
     if (!mount) return;
 
     var nav = [
-      { id: 'chat', href: '/', label: 'Chat', sub: 'Tanya stok & katalog', icon: 'chat' },
+      { id: 'chat', href: '/', label: 'Lihat toko', sub: 'Halaman chat pembeli', icon: 'external' },
       { id: 'monitor', href: '/monitor', label: 'Monitoring Stok', sub: 'Input & audit stok', icon: 'box' },
       { id: 'prompts', href: '/prompts', label: 'Prompt Lab', sub: 'Lima prompt Tahap 1', icon: 'flask' }
     ];
@@ -161,12 +164,12 @@
     mount.innerHTML =
       '<div class="sidebar-brand">' +
         '<div class="brand-mark" aria-hidden="true">' + icon('case', 20) + '</div>' +
-        '<div class="brand-text"><strong>Flazzstore</strong><span>RAG Workspace</span></div>' +
+        '<div class="brand-text"><strong>Flazzstore</strong><span>Admin Panel</span></div>' +
         '<button class="icon-btn sidebar-close mobile-only" type="button" data-sidebar-toggle aria-label="Tutup menu">' + icon('close', 16) + '</button>' +
       '</div>' +
       '<button class="btn btn-primary btn-new" type="button" data-new-chat>' + icon('plus', 15) + '<span>Chat baru</span><kbd>N</kbd></button>' +
       '<nav class="sidebar-nav" aria-label="Navigasi utama">' +
-        '<div class="sidebar-label">Workspace</div>' +
+        '<div class="sidebar-label">Kelola</div>' +
         navHtml +
         '<div class="sidebar-label">Data live</div>' +
         '<div class="sidebar-card" aria-label="Ringkasan data live">' +
@@ -238,7 +241,10 @@
       { id: 'toggle-theme', label: 'Ganti tema', description: 'Terang / gelap', hint: 'T', icon: 'sun', keywords: 'theme tema dark light', run: toggleTheme },
       { id: 'shortcuts', label: 'Keyboard shortcut', description: 'Lihat semua pintasan', hint: '?', icon: 'keyboard', keywords: 'shortcut keyboard bantuan', run: openShortcuts },
       { id: 'telegram', label: 'Buka Telegram bot', description: 'Chat lewat Telegram', hint: '', icon: 'external', keywords: 'telegram bot', run: function () { window.open(BOT_URL, '_blank', 'noopener'); } }
-    ].concat(state.actions);
+    ].filter(function (action) {
+      // Pembeli tidak perlu melihat menu admin di command palette.
+      return !(IS_SHOP && (action.id === 'nav-monitor' || action.id === 'nav-prompts'));
+    }).concat(state.actions);
   }
 
   function renderPalette(query) {
@@ -311,12 +317,12 @@
       { keys: ['⌘', 'K'], label: 'Command palette' },
       { keys: ['/'], label: 'Fokus input / pencarian' },
       { keys: ['T'], label: 'Ganti tema terang/gelap' },
-      { keys: ['G', 'C'], label: 'Buka Chat' },
-      { keys: ['G', 'M'], label: 'Buka Monitoring Stok' },
-      { keys: ['G', 'P'], label: 'Buka Prompt Lab' },
+      { keys: ['G', 'C'], label: 'Buka toko (chat)', admin: true },
+      { keys: ['G', 'M'], label: 'Buka Monitoring Stok', admin: true },
+      { keys: ['G', 'P'], label: 'Buka Prompt Lab', admin: true },
       { keys: ['?'], label: 'Daftar shortcut' },
       { keys: ['Esc'], label: 'Tutup dialog / menu' }
-    ];
+    ].filter(function (row) { return !(IS_SHOP && row.admin); });
   }
 
   function openShortcuts() {
@@ -466,7 +472,7 @@
       return;
     }
 
-    if (!mod && !event.altKey && event.key.toLowerCase() === 'g') {
+    if (!IS_SHOP && !mod && !event.altKey && event.key.toLowerCase() === 'g') {
       event.preventDefault();
       state.gPending = true;
       clearTimeout(state.gTimer);
@@ -474,7 +480,7 @@
       return;
     }
 
-    if (state.gPending) {
+    if (state.gPending && !IS_SHOP) {
       var navKey = event.key.toLowerCase();
       state.gPending = false;
       clearTimeout(state.gTimer);
