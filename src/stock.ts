@@ -1,5 +1,6 @@
 import knowledgeBase from "../data/knowledge_base_compact.json";
 import {
+  CustomDesign,
   Env,
   ProductOrder,
   StockItem,
@@ -59,6 +60,20 @@ const SCHEMA_STATEMENTS = [
     created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
     confirmed_at TEXT
   )`,
+  // Customer-supplied artwork for custom casing orders. Web uploads are stored
+  // as a data URL, Telegram uploads as a Telegram file_id (fetched on demand).
+  `CREATE TABLE IF NOT EXISTS custom_designs (
+    id TEXT PRIMARY KEY,
+    order_id TEXT NOT NULL DEFAULT '',
+    source TEXT NOT NULL DEFAULT 'web',
+    file_name TEXT NOT NULL DEFAULT '',
+    mime_type TEXT NOT NULL DEFAULT '',
+    byte_size INTEGER NOT NULL DEFAULT 0,
+    data_url TEXT NOT NULL DEFAULT '',
+    telegram_file_id TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_custom_designs_order ON custom_designs (order_id)`,
   `CREATE INDEX IF NOT EXISTS idx_product_orders_status ON product_orders (status)`,
   `CREATE INDEX IF NOT EXISTS idx_product_orders_created ON product_orders (created_at)`,
   // Telegram admins added through one-time invite codes (see tg-admin.ts).
@@ -81,6 +96,8 @@ const SCHEMA_STATEMENTS = [
 
 // Columns added after product_orders shipped; ALTER fails harmlessly once they exist.
 const ORDER_CONTACT_COLUMNS = ["customer_name", "contact", "address"];
+// Custom-casing fields, added with the custom design form.
+const ORDER_CUSTOM_COLUMNS = ["design_id", "design_brief"];
 
 let schemaReady = false;
 
@@ -131,7 +148,7 @@ export async function ensureStockDb(env: Env): Promise<boolean> {
     for (const sql of SCHEMA_STATEMENTS) {
       await env.DB.prepare(sql).run();
     }
-    for (const col of ORDER_CONTACT_COLUMNS) {
+    for (const col of [...ORDER_CONTACT_COLUMNS, ...ORDER_CUSTOM_COLUMNS]) {
       await env.DB.prepare(
         `ALTER TABLE product_orders ADD COLUMN ${col} TEXT NOT NULL DEFAULT ''`
       ).run().catch(() => {});
@@ -534,21 +551,35 @@ export function resolveStockModel(
 
 /**
  * Map a catalog product's raw Shopee variation labels to canonical stock_items
- * models that exist in D1.
+ * models that exist in D1. Builds the alias index once per call for O(V) speed.
  */
 export function mapProductVarsToStockModels(
   vars: string[],
   stockMap: StockMap
 ): string[] {
+  if (!vars || vars.length === 0) return [];
+
+  const models = Object.keys(stockMap);
+  const exactMap = new Map<string, string>();
+  for (const model of models) {
+    for (const alias of buildModelAliases(model)) {
+      if (!exactMap.has(alias)) {
+        exactMap.set(alias, model);
+      }
+    }
+  }
+
   const seen = new Set<string>();
   const matched: string[] = [];
 
-  for (const rawVar of vars || []) {
+  for (const rawVar of vars) {
     if (!rawVar || /^type\s*hp\s*lain/i.test(rawVar.trim())) continue;
-    const res = resolveStockModel(rawVar, stockMap);
-    if (res.kind === "exact" && !seen.has(res.model)) {
-      seen.add(res.model);
-      matched.push(res.model);
+    const norm = normalizeModelKey(rawVar);
+    if (!norm) continue;
+    const direct = exactMap.get(norm) || exactMap.get(`iphone ${norm}`);
+    if (direct && !seen.has(direct)) {
+      seen.add(direct);
+      matched.push(direct);
     }
   }
 
@@ -582,6 +613,8 @@ function rowToOrder(row: any): ProductOrder {
     customer_name: String(row.customer_name || ""),
     contact: String(row.contact || ""),
     address: String(row.address || ""),
+    design_id: String(row.design_id || ""),
+    design_brief: String(row.design_brief || ""),
     status:
       row.status === "confirmed" || row.status === "cancelled"
         ? row.status
@@ -613,6 +646,8 @@ export interface CreateOrderInput {
   customerName?: string;
   contact?: string;
   address?: string;
+  designId?: string;
+  designBrief?: string;
 }
 
 export async function createPendingOrder(
@@ -639,14 +674,22 @@ export async function createPendingOrder(
   const customerName = (input.customerName || "").trim().slice(0, 80);
   const contact = (input.contact || "").trim().slice(0, 120);
   const address = (input.address || "").trim().slice(0, 500);
+  const designId = (input.designId || "").trim().slice(0, 60);
+  const designBrief = (input.designBrief || "").trim().slice(0, 500);
 
   await env.DB!.prepare(
     `INSERT INTO product_orders
-       (id, channel, chat_id, actor, product_id, product_sku, product_motif, product_cover, model, quantity, note, customer_name, contact, address, status, created_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?)`
+       (id, channel, chat_id, actor, product_id, product_sku, product_motif, product_cover, model, quantity, note, customer_name, contact, address, design_id, design_brief, status, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?)`
   )
-    .bind(id, input.channel, chatId, actor, productId, sku, motif, cover, model, qty, note, customerName, contact, address, now)
+    .bind(id, input.channel, chatId, actor, productId, sku, motif, cover, model, qty, note, customerName, contact, address, designId, designBrief, now)
     .run();
+
+  if (designId) {
+    await env.DB!.prepare(`UPDATE custom_designs SET order_id = ? WHERE id = ?`)
+      .bind(id, designId)
+      .run();
+  }
 
   return {
     id,
@@ -663,6 +706,8 @@ export async function createPendingOrder(
     customer_name: customerName,
     contact,
     address,
+    design_id: designId,
+    design_brief: designBrief,
     status: "pending",
     previous_stock: null,
     new_stock: null,
@@ -684,10 +729,178 @@ export async function getOrder(
   return row ? rowToOrder(row) : null;
 }
 
+/** Largest artwork accepted per upload. Keeps a D1 row (and a base64 data URL) well inside limits. */
+export const MAX_DESIGN_BYTES = 3 * 1024 * 1024;
+export const ALLOWED_DESIGN_MIME = ["image/png", "image/jpeg", "image/webp"];
+
+function rowToDesign(row: any): CustomDesign {
+  return {
+    id: String(row.id),
+    order_id: String(row.order_id || ""),
+    source: row.source === "telegram" ? "telegram" : "web",
+    file_name: String(row.file_name || ""),
+    mime_type: String(row.mime_type || ""),
+    byte_size: Number(row.byte_size) || 0,
+    data_url: String(row.data_url || ""),
+    telegram_file_id: String(row.telegram_file_id || ""),
+    created_at: String(row.created_at || ""),
+  };
+}
+
+export interface SaveDesignInput {
+  source: "web" | "telegram";
+  fileName?: string;
+  mimeType?: string;
+  byteSize?: number;
+  /** Web: inline data URL of the image. */
+  dataUrl?: string;
+  /** Telegram: file_id returned by the photo message. */
+  telegramFileId?: string;
+}
+
+/**
+ * Store customer artwork and return its id. The id is attached to the order
+ * when the order is created, so an abandoned upload stays orphaned rather than
+ * blocking checkout.
+ */
+export async function saveCustomDesign(
+  env: Env,
+  input: SaveDesignInput
+): Promise<CustomDesign> {
+  if (!(await ensureStockDb(env))) {
+    throw new Error("Database stok (D1) belum dikonfigurasi.");
+  }
+
+  const dataUrl = String(input.dataUrl || "");
+  const telegramFileId = String(input.telegramFileId || "").trim().slice(0, 200);
+  if (!dataUrl && !telegramFileId) {
+    throw new Error("Tidak ada gambar desain yang dikirim.");
+  }
+
+  const mimeType = String(input.mimeType || "").trim().toLowerCase().slice(0, 60);
+  if (dataUrl) {
+    if (!ALLOWED_DESIGN_MIME.includes(mimeType)) {
+      throw new Error("Format gambar harus PNG, JPG, atau WebP.");
+    }
+    if (!dataUrl.startsWith(`data:${mimeType};base64,`)) {
+      throw new Error("Data gambar tidak valid.");
+    }
+    // base64 inflates by 4/3; compare the decoded size to the real limit.
+    const decodedBytes = Math.floor((dataUrl.length - dataUrl.indexOf(",") - 1) * 0.75);
+    if (decodedBytes > MAX_DESIGN_BYTES) {
+      throw new Error(
+        `Ukuran gambar maksimal ${Math.round(MAX_DESIGN_BYTES / (1024 * 1024))} MB.`
+      );
+    }
+  }
+
+  const id = generateDesignId();
+  const now = new Date().toISOString();
+  const design: CustomDesign = {
+    id,
+    order_id: "",
+    source: input.source === "telegram" ? "telegram" : "web",
+    file_name: String(input.fileName || "").trim().slice(0, 120),
+    mime_type: mimeType,
+    byte_size: Math.max(0, Math.round(Number(input.byteSize) || 0)),
+    data_url: dataUrl,
+    telegram_file_id: telegramFileId,
+    created_at: now,
+  };
+
+  await env.DB!.prepare(
+    `INSERT INTO custom_designs
+       (id, order_id, source, file_name, mime_type, byte_size, data_url, telegram_file_id, created_at)
+     VALUES (?, '', ?, ?, ?, ?, ?, ?, ?)`
+  )
+    .bind(
+      design.id,
+      design.source,
+      design.file_name,
+      design.mime_type,
+      design.byte_size,
+      design.data_url,
+      design.telegram_file_id,
+      now
+    )
+    .run();
+
+  return design;
+}
+
+export async function getCustomDesign(
+  env: Env,
+  designId: string
+): Promise<CustomDesign | null> {
+  if (!(await ensureStockDb(env))) return null;
+  const row = await env.DB!.prepare(`SELECT * FROM custom_designs WHERE id = ?`)
+    .bind(String(designId || "").trim())
+    .first<any>();
+  return row ? rowToDesign(row) : null;
+}
+
+/** Motif label that marks an order as "customer brings their own artwork". */
+export const CUSTOM_MOTIF_LABEL = "Casing Custom - Desain Pelanggan";
+
+/**
+ * Newest pending custom order of a chat that is still waiting for artwork.
+ * A Worker cannot keep session state, so the order row itself is the state:
+ * design_id empty means "the photo has not arrived yet".
+ * shortcut: assumes one in-flight custom order per chat; a second /custom
+ * before sending a photo replaces the first as the target.
+ */
+export async function findCustomOrderAwaitingDesign(
+  env: Env,
+  chatId: string | number
+): Promise<ProductOrder | null> {
+  if (!(await ensureStockDb(env))) return null;
+  const row = await env.DB!.prepare(
+    `SELECT * FROM product_orders
+      WHERE chat_id = ? AND status = 'pending' AND product_motif = ? AND design_id = ''
+      ORDER BY created_at DESC
+      LIMIT 1`
+  )
+    .bind(String(chatId), CUSTOM_MOTIF_LABEL)
+    .first<any>();
+  return row ? rowToOrder(row) : null;
+}
+
+/** Link uploaded artwork to a pending order (both directions). */
+export async function attachDesignToOrder(
+  env: Env,
+  orderId: string,
+  designId: string
+): Promise<ProductOrder | null> {
+  if (!(await ensureStockDb(env))) return null;
+  const existing = await getOrder(env, orderId);
+  if (!existing || existing.status !== "pending") return existing;
+
+  await env.DB!.batch([
+    env.DB!.prepare(
+      `UPDATE product_orders SET design_id = ? WHERE id = ? AND status = 'pending'`
+    ).bind(designId, existing.id),
+    env.DB!.prepare(`UPDATE custom_designs SET order_id = ? WHERE id = ?`).bind(
+      existing.id,
+      designId
+    ),
+  ]);
+
+  return { ...existing, design_id: designId };
+}
+
+function generateDesignId(): string {
+  const alphabet = "23456789abcdefghjkmnpqrstuvwxyz";
+  const bytes = new Uint8Array(10);
+  crypto.getRandomValues(bytes);
+  let suffix = "";
+  for (const b of bytes) suffix += alphabet[b % alphabet.length];
+  return `dsg_${suffix}`;
+}
+
 export async function updatePendingOrder(
   env: Env,
   orderId: string,
-  patch: { model?: string; quantity?: number; note?: string }
+  patch: { model?: string; quantity?: number; note?: string; designBrief?: string }
 ): Promise<ProductOrder | null> {
   if (!(await ensureStockDb(env))) {
     throw new Error("Database stok (D1) belum dikonfigurasi.");
@@ -704,13 +917,17 @@ export async function updatePendingOrder(
       : existing.quantity;
   const nextNote =
     patch.note !== undefined ? patch.note.trim().slice(0, 200) : existing.note;
+  const nextBrief =
+    patch.designBrief !== undefined
+      ? patch.designBrief.trim().slice(0, 500)
+      : existing.design_brief;
 
   await env.DB!.prepare(
     `UPDATE product_orders
-        SET model = ?, quantity = ?, note = ?
+        SET model = ?, quantity = ?, note = ?, design_brief = ?
       WHERE id = ? AND status = 'pending'`
   )
-    .bind(nextModel, nextQty, nextNote, existing.id)
+    .bind(nextModel, nextQty, nextNote, nextBrief, existing.id)
     .run();
 
   return {
@@ -718,6 +935,7 @@ export async function updatePendingOrder(
     model: nextModel,
     quantity: nextQty,
     note: nextNote,
+    design_brief: nextBrief,
   };
 }
 

@@ -66,7 +66,7 @@
                 <ul class="welcome-trust" aria-label="Kenapa belanja di Flazzstore">
                   <li><b data-stat-models>35</b><span>tipe iPhone</span></li>
                   <li><b data-stat-units>1.373</b><span>unit ready</span></li>
-                  <li><b data-stat-products>1.114</b><span>motif katalog</span></li>
+                  <li><b data-stat-motifs>703</b><span>motif unik</span></li>
                 </ul>
               </div>
 
@@ -98,9 +98,9 @@
                   <span class="starter-icon tone-5" data-icon="database" aria-hidden="true"></span>
                   <span class="starter-text"><strong>Semua stok iPhone</strong><small>Lihat yang ready</small></span>
                 </button>
-                <button class="starter" type="button" data-query="Bisa custom gambar sendiri?">
+                <button class="starter" type="button" data-custom="1">
                   <span class="starter-icon tone-6" data-icon="wand" aria-hidden="true"></span>
-                  <span class="starter-text"><strong>Custom gambar sendiri</strong><small>Info layanan custom</small></span>
+                  <span class="starter-text"><strong>Custom gambar sendiri</strong><small>Unggah foto &amp; pilih tipe HP</small></span>
                 </button>
               </div>
             </section>
@@ -111,11 +111,11 @@
 
         <div class="composer-area">
           <div class="quick-replies" id="quickReplies" aria-label="Balasan cepat">
-            <button type="button" data-quick="Ada motif apa saja yang lagi populer?">Motif populer</button>
+            <button type="button" data-quick="Tampilkan semua variasi motif">Semua motif</button>
+            <button type="button" data-quick="Semua motif untuk iPhone">Motif iPhone</button>
             <button type="button" data-quick="Berapa stok semua tipe iPhone?">Cek semua stok</button>
-            <button type="button" data-quick="Bisa custom gambar sendiri?">Custom gambar</button>
+            <button type="button" data-custom="1">Custom gambar</button>
             <button type="button" data-quick="Casing untuk iPhone 16 Pro Max">iPhone 16 Pro Max</button>
-            <button type="button" data-quick="Casing untuk iPhone 13">iPhone 13</button>
           </div>
           <form class="composer" id="chatForm">
             <button class="icon-btn composer-clear" type="button" id="clearBtn" title="Mulai chat baru" aria-label="Mulai chat baru">
@@ -145,6 +145,29 @@
     </div>
     <form class="dialog-body" id="orderForm" method="dialog">
       <div class="order-product-box" id="orderProductBox"></div>
+
+      <div class="custom-block" id="orderCustomBlock" hidden>
+        <div class="field">
+          <label for="orderDesignInput">Gambar desain <span class="req" aria-hidden="true">*</span></label>
+          <input type="file" id="orderDesignInput" accept="image/png,image/jpeg,image/webp" aria-describedby="orderDesignHelp orderDesignStatus">
+          <small id="orderDesignHelp">PNG, JPG, atau WebP. Maksimal 3 MB. Pakai gambar resolusi tinggi agar hasil cetak tajam.</small>
+          <p class="design-status" id="orderDesignStatus" role="status"></p>
+        </div>
+
+        <div class="design-preview" id="orderDesignPreviewBox" hidden>
+          <img id="orderDesignPreview" alt="Pratinjau gambar desain yang kamu unggah" width="320" height="320">
+          <div class="design-preview-meta">
+            <span id="orderDesignName"></span>
+            <button class="btn btn-ghost btn-sm" type="button" id="orderDesignRemove">Ganti gambar</button>
+          </div>
+        </div>
+
+        <div class="field">
+          <label for="orderDesignBriefInput">Keterangan desain <span class="req" aria-hidden="true">*</span></label>
+          <textarea id="orderDesignBriefInput" rows="3" maxlength="500" minlength="5" placeholder="Misal: gambar di tengah, tepi warna hitam, tambahkan nama Budi di bawah" aria-describedby="orderDesignBriefHelp"></textarea>
+          <small id="orderDesignBriefHelp">Jelaskan posisi gambar, warna tepi, atau teks tambahan.</small>
+        </div>
+      </div>
 
       <div class="field">
         <label for="orderModelSelect">Tipe HP</label>
@@ -231,6 +254,16 @@
       var closeOrderBtn = document.getElementById('closeOrderBtn');
       var orderQtyHint = document.getElementById('orderQtyHint');
       var quickReplies = document.getElementById('quickReplies');
+      var orderCustomBlock = document.getElementById('orderCustomBlock');
+      var orderDesignInput = document.getElementById('orderDesignInput');
+      var orderDesignStatus = document.getElementById('orderDesignStatus');
+      var orderDesignPreviewBox = document.getElementById('orderDesignPreviewBox');
+      var orderDesignPreview = document.getElementById('orderDesignPreview');
+      var orderDesignName = document.getElementById('orderDesignName');
+      var orderDesignRemove = document.getElementById('orderDesignRemove');
+      var orderDesignBriefInput = document.getElementById('orderDesignBriefInput');
+      var MAX_DESIGN_BYTES = 3 * 1024 * 1024;
+      var DESIGN_MIMES = ['image/png', 'image/jpeg', 'image/webp'];
       var CONFIRM_LABEL = 'Pesan sekarang';
       var isTouch = window.matchMedia('(hover: none)').matches;
       var sending = false;
@@ -238,6 +271,9 @@
       var conversation = [];
       var liveStocks = [];
       var activeOrderSelection = null;
+      var uploadedDesign = null;
+      var uploadingDesign = false;
+      var orderOpener = null;
 
       document.querySelectorAll('[data-icon]').forEach(function (node) {
         node.innerHTML = FlazzUI.icon(node.getAttribute('data-icon'), 17);
@@ -487,13 +523,71 @@
 
         impactAfter.textContent = FlazzUI.formatNumber(after) + ' pcs';
         setImpactState('ok');
-        confirmOrderBtn.disabled = confirmingOrder;
+        confirmOrderBtn.disabled = confirmingOrder || uploadingDesign;
         orderError.textContent = '';
       }
 
       function closeOrderDialog() {
         if (typeof orderDialog.close === 'function') orderDialog.close();
         else orderDialog.removeAttribute('open');
+        if (orderOpener && typeof orderOpener.focus === 'function') orderOpener.focus();
+        orderOpener = null;
+      }
+
+      function setDesignStatus(text, tone) {
+        orderDesignStatus.textContent = text || '';
+        orderDesignStatus.className = 'design-status' + (tone ? ' is-' + tone : '');
+      }
+
+      function clearUploadedDesign() {
+        uploadedDesign = null;
+        orderDesignInput.value = '';
+        orderDesignInput.removeAttribute('aria-invalid');
+        orderDesignPreviewBox.hidden = true;
+        orderDesignPreview.removeAttribute('src');
+        orderDesignName.textContent = '';
+        setDesignStatus('', '');
+      }
+
+      async function uploadDesign(file) {
+        if (!DESIGN_MIMES.includes(file.type)) {
+          orderDesignInput.setAttribute('aria-invalid', 'true');
+          setDesignStatus('Format ' + (file.type || 'ini') + ' belum didukung. Pakai PNG, JPG, atau WebP.', 'error');
+          return;
+        }
+        if (file.size > MAX_DESIGN_BYTES) {
+          orderDesignInput.setAttribute('aria-invalid', 'true');
+          setDesignStatus('Ukuran gambar ' + (file.size / 1048576).toFixed(1) + ' MB, maksimal 3 MB.', 'error');
+          return;
+        }
+
+        orderDesignInput.removeAttribute('aria-invalid');
+        uploadingDesign = true;
+        setDesignStatus('Mengunggah gambar…', 'busy');
+        confirmOrderBtn.disabled = true;
+        try {
+          var form = new FormData();
+          form.append('design', file);
+          var res = await fetch(API_BASE + '/api/custom-designs', { method: 'POST', body: form });
+          var data = await res.json();
+          if (!res.ok || !data.ok) {
+            orderDesignInput.setAttribute('aria-invalid', 'true');
+            setDesignStatus((data && data.error) || 'Gambar gagal diunggah. Coba lagi.', 'error');
+            return;
+          }
+          uploadedDesign = data.design;
+          orderDesignPreview.src = API_BASE + uploadedDesign.preview_url;
+          orderDesignName.textContent = uploadedDesign.file_name + ' · ' +
+            (Number(uploadedDesign.byte_size) / 1024).toFixed(0) + ' KB';
+          orderDesignPreviewBox.hidden = false;
+          setDesignStatus('Gambar siap dipakai.', 'ok');
+        } catch (err) {
+          orderDesignInput.setAttribute('aria-invalid', 'true');
+          setDesignStatus('Koneksi terputus saat mengunggah. Coba lagi.', 'error');
+        } finally {
+          uploadingDesign = false;
+          updateOrderImpact();
+        }
       }
 
       function productThumb(cover, alt, className) {
@@ -506,9 +600,20 @@
 
       async function openOrderModal(selection) {
         activeOrderSelection = selection;
+        orderOpener = document.activeElement;
+        var isCustom = selection.isCustom === true;
         orderError.textContent = '';
         orderQtyInput.value = '1';
         orderNoteInput.value = '';
+        clearUploadedDesign();
+        orderDesignBriefInput.value = '';
+        orderDesignBriefInput.removeAttribute('aria-invalid');
+        orderCustomBlock.hidden = !isCustom;
+        orderProductBox.hidden = isCustom;
+        document.getElementById('orderDialogTitle').textContent = isCustom ? 'Pesan casing custom' : 'Checkout pesanan';
+        document.getElementById('orderDialogSubtitle').textContent = isCustom
+          ? 'Unggah gambar desainmu, pilih tipe HP, lalu konfirmasi.'
+          : 'Pilih tipe HP dan jumlah, lalu konfirmasi.';
         var savedBuyer = {};
         try { savedBuyer = JSON.parse(localStorage.getItem('flazz-buyer') || '{}') || {}; } catch (e) {}
         orderCustomerInput.value = savedBuyer.name || '';
@@ -519,12 +624,16 @@
         orderImpact.classList.remove('is-error');
 
         var skuText = selection.productSku ? 'SKU ' + FlazzUI.escapeHtml(selection.productSku) + ' · ' : '';
-        orderProductBox.innerHTML =
-          productThumb(selection.cover, selection.motif, 'order-thumb') +
-          '<div class="order-prod-info">' +
-            '<div class="order-prod-title">' + FlazzUI.escapeHtml(selection.motif) + '</div>' +
-            '<div class="order-prod-sub">' + skuText + FlazzUI.escapeHtml(selection.brand || 'Flazzstore') + '</div>' +
-          '</div>';
+        if (!isCustom) {
+          orderProductBox.innerHTML =
+            productThumb(selection.cover, selection.motif, 'order-thumb') +
+            '<div class="order-prod-info">' +
+              '<div class="order-prod-title">' + FlazzUI.escapeHtml(selection.motif) + '</div>' +
+              '<div class="order-prod-sub">' + skuText + FlazzUI.escapeHtml(selection.brand || 'Flazzstore') + '</div>' +
+            '</div>';
+        } else {
+          orderProductBox.innerHTML = '';
+        }
 
         orderModelSelect.innerHTML = '<option value="">Memuat stok terbaru…</option>';
         orderModelSelect.disabled = true;
@@ -582,8 +691,44 @@
         return '<span class="stock-badge is-ok">Ready ' + FlazzUI.formatNumber(total) + '</span>';
       }
 
+      function createProductCard(prod, defaultModel) {
+        var card = document.createElement('article');
+        card.className = 'product-card';
+
+        var compatCount = Array.isArray(prod.compatibleStockModels) ? prod.compatibleStockModels.length : 0;
+        var fitHint = defaultModel
+          ? 'Untuk ' + defaultModel
+          : (prod.brand ? prod.brand + (prod.variantsCount ? ' · ' + prod.variantsCount + ' tipe' : '') : (compatCount > 0 ? 'Cocok untuk ' + compatCount + ' tipe' : 'Pilih tipe saat pesan'));
+
+        card.innerHTML =
+          '<div class="product-media">' + productThumb(prod.cover, prod.motif, 'product-img') + '</div>' +
+          '<div class="product-body">' +
+            '<h3 class="product-title" title="' + FlazzUI.escapeHtml(prod.motif) + '">' + FlazzUI.escapeHtml(prod.motif) + '</h3>' +
+            '<p class="product-fit">' + FlazzUI.escapeHtml(fitHint) + '</p>' +
+            (prod.sku ? '<p class="product-sku">' + FlazzUI.escapeHtml(prod.sku) + '</p>' : '') +
+          '</div>' +
+          '<button class="btn btn-primary btn-pick" type="button">' + FlazzUI.icon('plus', 14) + '<span>Pesan</span></button>';
+
+        card.querySelector('.btn-pick').addEventListener('click', function () {
+          openOrderModal({
+            productId: prod.id,
+            productSku: prod.sku,
+            motif: prod.motif,
+            brand: prod.brand,
+            cover: prod.cover,
+            compatibleStockModels: prod.compatibleStockModels,
+            defaultModel: defaultModel
+          });
+        });
+
+        return card;
+      }
+
       function appendProductPicks(container, data) {
-        var products = Array.isArray(data.matchedProducts) ? data.matchedProducts : [];
+        var catalog = data && data.catalog ? data.catalog : null;
+        var products = catalog && Array.isArray(catalog.items)
+          ? catalog.items
+          : (Array.isArray(data.matchedProducts) ? data.matchedProducts : []);
         var stocks = Array.isArray(data.matchedStocks) ? data.matchedStocks : [];
         if (products.length === 0 && stocks.length === 0) return;
 
@@ -591,50 +736,207 @@
         var wrap = document.createElement('div');
         wrap.className = 'product-picks';
 
+        var isCatalogMode = Boolean(catalog && (catalog.mode === 'all' || catalog.totalMotifs > 6));
+
+        var bar = document.createElement('div');
+        bar.className = 'catalog-bar';
         var label = document.createElement('div');
         label.className = 'product-picks-label';
-        label.textContent = products.length > 0 ? 'Produk yang cocok' : 'Stok yang tersedia';
-        wrap.appendChild(label);
+        label.textContent = catalog
+          ? 'Katalog motif (' + FlazzUI.formatNumber(catalog.totalMotifs) + ' motif unik)'
+          : (products.length > 0 ? 'Produk yang cocok (' + products.length + ' motif unik)' : 'Stok yang tersedia');
+        bar.appendChild(label);
+        wrap.appendChild(bar);
+
+        var filterInput = null;
+        var pagerEl = null;
+        var catalogState = catalog
+          ? {
+              brand: catalog.brand || '',
+              query: catalog.query || '',
+              page: catalog.page || 1,
+              pageSize: catalog.pageSize || 20,
+              totalPages: catalog.totalPages || 1,
+              totalMotifs: catalog.totalMotifs || products.length,
+              showingAll: false,
+              allItems: null
+            }
+          : null;
 
         var rail = document.createElement('div');
-        rail.className = 'product-rail' + (products.length > 0 ? '' : ' is-stock');
+        rail.className = 'product-rail' + (products.length > 0 ? (isCatalogMode ? ' is-grid' : '') : ' is-stock');
+
+        function renderProductItems(list) {
+          rail.innerHTML = '';
+          if (!list || list.length === 0) {
+            rail.innerHTML = '<div class="catalog-pager-info">Tidak ada motif yang cocok dengan filter ini.</div>';
+            return;
+          }
+          var frag = document.createDocumentFragment();
+          list.forEach(function (prod) {
+            frag.appendChild(createProductCard(prod, defaultModel));
+          });
+          rail.appendChild(frag);
+        }
+
+        if (catalogState && isCatalogMode) {
+          var chipsWrap = document.createElement('div');
+          chipsWrap.className = 'catalog-chips';
+          var brandDefs = [
+            { code: '', label: 'Semua' },
+            { code: 'iphone', label: 'iPhone' },
+            { code: 'samsung', label: 'Samsung' },
+            { code: 'google', label: 'Google Pixel' },
+            { code: 'vivo', label: 'Vivo' }
+          ];
+          brandDefs.forEach(function (b) {
+            var chip = document.createElement('button');
+            chip.type = 'button';
+            chip.className = 'catalog-chip' + (catalogState.brand === b.code ? ' is-active' : '');
+            chip.textContent = b.label;
+            chip.setAttribute('data-brand', b.code);
+            chip.addEventListener('click', function () {
+              catalogState.brand = b.code;
+              catalogState.page = 1;
+              catalogState.showingAll = false;
+              catalogState.allItems = null;
+              chipsWrap.querySelectorAll('.catalog-chip').forEach(function (el) {
+                el.classList.toggle('is-active', el.getAttribute('data-brand') === b.code);
+              });
+              loadCatalogPage(1, false);
+            });
+            chipsWrap.appendChild(chip);
+          });
+          bar.appendChild(chipsWrap);
+
+          filterInput = document.createElement('input');
+          filterInput.type = 'search';
+          filterInput.className = 'catalog-filter-input';
+          filterInput.placeholder = 'Filter cepat di daftar motif ini…';
+          filterInput.hidden = true;
+          filterInput.addEventListener('input', function () {
+            if (!catalogState.allItems) return;
+            var term = filterInput.value.trim().toLowerCase();
+            var filtered = term
+              ? catalogState.allItems.filter(function (it) {
+                  return (it.motif || '').toLowerCase().indexOf(term) !== -1 ||
+                    (it.sku || '').toLowerCase().indexOf(term) !== -1 ||
+                    (it.brand || '').toLowerCase().indexOf(term) !== -1;
+                })
+              : catalogState.allItems;
+            renderProductItems(filtered);
+            updatePagerText(filtered.length);
+          });
+          wrap.appendChild(filterInput);
+        }
+
         wrap.appendChild(rail);
 
+        function updatePagerText(shownCount) {
+          if (!pagerEl || !catalogState) return;
+          var info = pagerEl.querySelector('.catalog-pager-info');
+          var prevBtn = pagerEl.querySelector('[data-page-prev]');
+          var nextBtn = pagerEl.querySelector('[data-page-next]');
+          var allBtn = pagerEl.querySelector('[data-page-all]');
+
+          label.textContent = 'Katalog motif (' + FlazzUI.formatNumber(catalogState.totalMotifs) + ' motif unik)';
+
+          if (catalogState.showingAll) {
+            info.textContent = 'Menampilkan seluruh ' + FlazzUI.formatNumber(shownCount) + ' dari ' + FlazzUI.formatNumber(catalogState.totalMotifs) + ' motif unik';
+            prevBtn.hidden = true;
+            nextBtn.hidden = true;
+            allBtn.textContent = 'Mode Per Halaman';
+          } else {
+            var start = catalogState.totalMotifs === 0 ? 0 : (catalogState.page - 1) * catalogState.pageSize + 1;
+            var end = Math.min(catalogState.totalMotifs, start + shownCount - 1);
+            info.textContent = 'Menampilkan ' + start + '–' + end + ' dari ' + FlazzUI.formatNumber(catalogState.totalMotifs) + ' motif · Hal ' + catalogState.page + '/' + catalogState.totalPages;
+            prevBtn.hidden = catalogState.totalPages <= 1;
+            nextBtn.hidden = catalogState.totalPages <= 1;
+            prevBtn.disabled = catalogState.page <= 1;
+            nextBtn.disabled = catalogState.page >= catalogState.totalPages;
+            allBtn.hidden = catalogState.totalPages <= 1;
+            allBtn.textContent = 'Tampilkan Semua (' + FlazzUI.formatNumber(catalogState.totalMotifs) + ')';
+          }
+        }
+
+        async function loadCatalogPage(targetPage, fetchAll) {
+          if (!catalogState) return;
+          var allBtn = pagerEl && pagerEl.querySelector('[data-page-all]');
+          var prevBtn = pagerEl && pagerEl.querySelector('[data-page-prev]');
+          var nextBtn = pagerEl && pagerEl.querySelector('[data-page-next]');
+          if (allBtn) allBtn.disabled = true;
+          if (prevBtn) prevBtn.disabled = true;
+          if (nextBtn) nextBtn.disabled = true;
+
+          try {
+            var params = new URLSearchParams();
+            if (catalogState.brand) params.set('brand', catalogState.brand);
+            if (catalogState.query) params.set('q', catalogState.query);
+            if (fetchAll) {
+              params.set('all', '1');
+            } else {
+              params.set('page', String(targetPage));
+              params.set('pageSize', String(catalogState.pageSize));
+            }
+            // Catalog data is static between ingestions, so let the browser and
+            // the Worker edge cache reuse it instead of rebuilding ~400 KB per click.
+            var res = await fetch(API_BASE + '/api/motifs?' + params.toString(), { cache: fetchAll ? 'default' : 'no-store' });
+            var payload = await res.json();
+            if (payload && payload.ok && Array.isArray(payload.items)) {
+              catalogState.totalMotifs = payload.totalMotifs;
+              catalogState.totalPages = payload.totalPages || 1;
+              catalogState.page = payload.page || 1;
+              catalogState.showingAll = Boolean(fetchAll);
+              catalogState.allItems = fetchAll ? payload.items : null;
+              if (filterInput) {
+                filterInput.hidden = !fetchAll;
+                filterInput.value = '';
+              }
+              renderProductItems(payload.items);
+              updatePagerText(payload.items.length);
+              rail.scrollTop = 0;
+            }
+          } catch (err) {
+            if (pagerEl) {
+              pagerEl.querySelector('.catalog-pager-info').textContent = 'Gagal memuat halaman motif. Coba lagi.';
+            }
+          } finally {
+            if (allBtn) allBtn.disabled = false;
+            updatePagerText(rail.querySelectorAll('.product-card').length);
+          }
+        }
+
         if (products.length > 0) {
-          products.slice(0, 6).forEach(function (prod) {
-            var card = document.createElement('article');
-            card.className = 'product-card';
+          renderProductItems(products);
+          if (catalogState && (catalogState.totalPages > 1 || isCatalogMode)) {
+            pagerEl = document.createElement('div');
+            pagerEl.className = 'catalog-pager';
+            pagerEl.innerHTML =
+              '<span class="catalog-pager-info"></span>' +
+              '<div class="catalog-pager-actions">' +
+                '<button class="btn btn-ghost" type="button" data-page-prev>Sebelumnya</button>' +
+                '<button class="btn btn-ghost" type="button" data-page-next>Berikutnya</button>' +
+                '<button class="btn btn-primary" type="button" data-page-all>Tampilkan Semua</button>' +
+              '</div>';
 
-            var compatCount = Array.isArray(prod.compatibleStockModels) ? prod.compatibleStockModels.length : 0;
-            var fitHint = defaultModel
-              ? 'Untuk ' + defaultModel
-              : (compatCount > 0 ? 'Cocok untuk ' + compatCount + ' tipe' : 'Pilih tipe saat pesan');
-
-            card.innerHTML =
-              '<div class="product-media">' + productThumb(prod.cover, prod.motif, 'product-img') + '</div>' +
-              '<div class="product-body">' +
-                '<h3 class="product-title" title="' + FlazzUI.escapeHtml(prod.motif) + '">' + FlazzUI.escapeHtml(prod.motif) + '</h3>' +
-                '<p class="product-fit">' + FlazzUI.escapeHtml(fitHint) + '</p>' +
-                (prod.sku ? '<p class="product-sku">' + FlazzUI.escapeHtml(prod.sku) + '</p>' : '') +
-              '</div>' +
-              '<button class="btn btn-primary btn-pick" type="button">' + FlazzUI.icon('plus', 14) + '<span>Pesan</span></button>';
-
-            card.querySelector('.btn-pick').addEventListener('click', function () {
-              openOrderModal({
-                productId: prod.id,
-                productSku: prod.sku,
-                motif: prod.motif,
-                brand: prod.brand,
-                cover: prod.cover,
-                compatibleStockModels: prod.compatibleStockModels,
-                defaultModel: defaultModel
-              });
+            pagerEl.querySelector('[data-page-prev]').addEventListener('click', function () {
+              if (catalogState.page > 1) loadCatalogPage(catalogState.page - 1, false);
             });
-
-            rail.appendChild(card);
-          });
+            pagerEl.querySelector('[data-page-next]').addEventListener('click', function () {
+              if (catalogState.page < catalogState.totalPages) loadCatalogPage(catalogState.page + 1, false);
+            });
+            pagerEl.querySelector('[data-page-all]').addEventListener('click', function () {
+              if (catalogState.showingAll) {
+                loadCatalogPage(1, false);
+              } else {
+                loadCatalogPage(1, true);
+              }
+            });
+            wrap.appendChild(pagerEl);
+            updatePagerText(products.length);
+          }
         } else {
-          stocks.slice(0, 4).forEach(function (stockItem) {
+          stocks.slice(0, 6).forEach(function (stockItem) {
             var card = document.createElement('article');
             card.className = 'stock-card';
             var total = Number(stockItem.total_stock) || 0;
@@ -651,15 +953,7 @@
             var btn = card.querySelector('.btn-pick');
             if (total > 0) {
               btn.addEventListener('click', function () {
-                openOrderModal({
-                  productId: '',
-                  productSku: '',
-                  motif: 'Casing Custom / Polos',
-                  brand: stockItem.model,
-                  cover: '',
-                  compatibleStockModels: [stockItem.model],
-                  defaultModel: stockItem.model
-                });
+                openCustomOrderModal(stockItem.model);
               });
             }
             rail.appendChild(card);
@@ -687,6 +981,9 @@
         var row = document.createElement('div');
         row.className = 'message-row bot';
         var noteHtml = ord.note ? '<div class="receipt-line"><span>Catatan</span><b>' + FlazzUI.escapeHtml(ord.note) + '</b></div>' : '';
+        var designHtml = ord.design_brief
+          ? '<div class="receipt-line"><span>Desain custom</span><b>' + FlazzUI.escapeHtml(ord.design_brief) + '</b></div>'
+          : '';
         var buyerHtml =
           (ord.customer_name ? '<div class="receipt-line"><span>Penerima</span><b>' + FlazzUI.escapeHtml(ord.customer_name) + '</b></div>' : '') +
           (ord.contact ? '<div class="receipt-line"><span>Kontak</span><b>' + FlazzUI.escapeHtml(ord.contact) + '</b></div>' : '') +
@@ -711,6 +1008,7 @@
               '<div class="receipt-lines">' +
                 '<div class="receipt-line"><span>Status</span><b>Menunggu konfirmasi admin</b></div>' +
                 buyerHtml +
+                designHtml +
                 noteHtml +
               '</div>' +
               '<p class="receipt-foot">Admin akan menghubungi kontakmu untuk konfirmasi pembayaran &amp; pengiriman.</p>' +
@@ -731,6 +1029,21 @@
         inputEl.style.height = 'auto';
         sendBtn.disabled = true;
       }
+
+      // Custom casing: no catalog product, the buyer brings their own artwork.
+      function openCustomOrderModal(defaultModel) {
+        openOrderModal({
+          isCustom: true,
+          productId: '',
+          productSku: '',
+          motif: 'Casing Custom - Desain Pelanggan',
+          brand: 'Flazzstore',
+          cover: '',
+          compatibleStockModels: [],
+          defaultModel: defaultModel || ''
+        });
+      }
+      window.flazzOpenCustomOrder = openCustomOrderModal;
 
       async function submitQuery(text, opts) {
         var query = String(text || '').trim();
@@ -787,6 +1100,11 @@
       }
 
       quickReplies.addEventListener('click', function (event) {
+        var customChip = event.target.closest('[data-custom]');
+        if (customChip) {
+          openCustomOrderModal();
+          return;
+        }
         var chip = event.target.closest('[data-quick]');
         if (chip) submitQuery(chip.getAttribute('data-quick'));
       });
@@ -810,6 +1128,10 @@
       });
 
       document.getElementById('starterGrid').addEventListener('click', function (event) {
+        if (event.target.closest('.starter[data-custom]')) {
+          openCustomOrderModal();
+          return;
+        }
         var button = event.target.closest('.starter[data-query]');
         if (button) sendFromStarter(button);
       });
@@ -830,6 +1152,25 @@
         orderQtyInput.value = String(Math.min(max, cur + 1));
         updateOrderImpact();
       });
+      orderDesignInput.addEventListener('change', function () {
+        var file = orderDesignInput.files && orderDesignInput.files[0];
+        if (!file) {
+          clearUploadedDesign();
+          return;
+        }
+        uploadDesign(file);
+      });
+      orderDesignRemove.addEventListener('click', function () {
+        clearUploadedDesign();
+        orderDesignInput.focus();
+      });
+      orderDesignBriefInput.addEventListener('input', function () {
+        if (orderDesignBriefInput.value.trim().length >= 5) {
+          orderDesignBriefInput.removeAttribute('aria-invalid');
+          if (orderError.textContent.indexOf('keterangan desain') >= 0) orderError.textContent = '';
+        }
+      });
+
       cancelOrderBtn.addEventListener('click', closeOrderDialog);
       closeOrderBtn.addEventListener('click', closeOrderDialog);
       orderDialog.addEventListener('click', function (event) {
@@ -846,6 +1187,26 @@
         var customerName = orderCustomerInput.value.trim();
         var contactText = orderContactInput.value.trim();
         var addressText = orderAddressInput.value.trim();
+        var isCustom = activeOrderSelection.isCustom === true;
+        var briefText = orderDesignBriefInput.value.trim();
+        if (isCustom) {
+          if (uploadingDesign) {
+            orderError.textContent = 'Tunggu gambar selesai diunggah.';
+            return;
+          }
+          if (!uploadedDesign) {
+            orderError.textContent = 'Unggah gambar desain kamu terlebih dahulu.';
+            orderDesignInput.setAttribute('aria-invalid', 'true');
+            orderDesignInput.focus();
+            return;
+          }
+          if (briefText.length < 5) {
+            orderError.textContent = 'Tulis keterangan desain, misal posisi gambar atau warna tepi.';
+            orderDesignBriefInput.setAttribute('aria-invalid', 'true');
+            orderDesignBriefInput.focus();
+            return;
+          }
+        }
         var compactContact = contactText.replace(/[\s.-]/g, '');
         if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(contactText) && !/^\+?\d{9,15}$/.test(compactContact)) {
           orderError.textContent = 'Isi nomor WhatsApp atau email yang valid.';
@@ -874,7 +1235,10 @@
               customerName: customerName,
               contact: contactText,
               address: addressText,
-              note: noteText
+              note: noteText,
+              isCustom: isCustom,
+              designId: isCustom && uploadedDesign ? uploadedDesign.id : '',
+              designBrief: isCustom ? briefText : ''
             })
           });
           var data = await res.json();
@@ -898,7 +1262,7 @@
 
           var ord = data.order;
           var item = data.item;
-          appendReceipt(ord, item, activeOrderSelection.cover || '');
+          appendReceipt(ord, item, isCustom && uploadedDesign ? API_BASE + uploadedDesign.preview_url : (activeOrderSelection.cover || ''));
           FlazzUI.toast('Pesanan ' + ord.id + ' terkirim, menunggu konfirmasi admin.', 'success');
           conversation.push({
             role: 'assistant',

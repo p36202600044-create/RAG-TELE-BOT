@@ -1,4 +1,5 @@
 import {
+  CatalogPageResult,
   ProductOrder,
   SelectableProduct,
   StockItem,
@@ -7,7 +8,7 @@ import {
   TelegramInlineKeyboardMarkup,
 } from "./types";
 import { resolveStockModel, summariseStock } from "./stock";
-import { stockLabel } from "./rag";
+import { brandDisplayLabel, canonicalCatalogQuery, stockLabel } from "./rag";
 
 /**
  * Message builders, inline keyboards, and command parsers for the Telegram bot.
@@ -38,12 +39,15 @@ export function welcomeMessage(): string {
     `• <b>Katalog 1.100+ desain casing</b> — iPhone, Samsung Galaxy (Z Flip, Z Fold, S Series), dan lainnya\n` +
     `• <b>Pilih produk, konfirmasi pesanan, dan ambil stok langsung dari D1</b>\n\n` +
     `<i>Contoh pertanyaan &amp; perintah:</i>\n` +
+    `• "Tampilkan semua variasi motif"\n` +
     `• "Ada casing motif Japan Girl untuk iPhone 16?"\n` +
     `• "Stok casing iPhone 15 Pro Max ada berapa?"\n` +
+    `• <code>/motif</code> atau <code>/motif iphone</code> — lihat seluruh variasi motif\n` +
     `• <code>/pilih IP-JPNGIRLART-0001 | iPhone 16 | 1</code> — pilih &amp; konfirmasi produk\n` +
+    `• <code>/custom iPhone 16</code> — casing custom: kirim foto desainmu sendiri\n` +
     `• <code>/tambah iPhone 15 Pro 5 restock</code> — tambah stok\n` +
     `• <code>/kurang iPhone 15 Pro 2 terjual</code> — kurangi stok\n\n` +
-    `Ketik /stok untuk ringkasan stok terbaru, /help untuk panduan lengkap, atau langsung ketik pertanyaan Kakak.`
+    `Ketik /motif untuk katalog lengkap, /stok untuk ringkasan stok, atau /help untuk panduan.`
   );
 }
 
@@ -57,9 +61,12 @@ export function helpMessage(_origin: string): string {
     `• <code>/kurang iPhone 15 Pro 2 terjual</code> — kurangi stok gudang\n` +
     `• <code>/setstok iPhone 15 Pro 30 opname</code> — atur stok absolut\n` +
     `• <code>/admin KODE</code> — aktifkan akses admin (kode dari halaman monitor, chat pribadi)\n\n` +
-    `<b>Pilih Produk &amp; Ambil dari Stok</b>\n` +
+    `<b>Katalog &amp; Pilih Produk</b>\n` +
+    `• /motif — daftar seluruh variasi motif unik (berhalaman &amp; kirim semua bertahap)\n` +
+    `• <code>/motif iphone</code>, <code>/motif samsung</code>, <code>/motif anime</code> — filter motif\n` +
     `• Cari produk lewat chat biasa, lalu tekan tombol <b>Pilih</b> di bawah balasan bot\n` +
     `• <code>/pilih Japan Girl | iPhone 16 | 1</code> — pilih produk secara langsung\n` +
+    `• <code>/custom iPhone 16 1</code> — pesan casing custom, lalu kirim foto desainnya\n` +
     `• <code>/konfirmasi ORD-XXXXXX</code> atau <code>/batal ORD-XXXXXX</code>\n\n` +
     `<b>Prompt Tugas Tahap 1</b>\n` +
     `• /prompts — /restock, /normalisasi, /audit, /extract, /konsistensi\n` +
@@ -342,19 +349,142 @@ export function stockQuickKeyboard(model: string): TelegramInlineKeyboardMarkup 
   return { inline_keyboard: rows };
 }
 
+function encodeCatalogQueryToken(query: string): string {
+  // Must stay byte-identical to the query the page was built from, otherwise
+  // "Berikutnya" would re-query a different result set. canonicalCatalogQuery
+  // is applied on both sides (see listCatalogMotifsPage), so this is a no-op
+  // re-normalization and the token always round-trips.
+  return canonicalCatalogQuery(query);
+}
+
+/**
+ * Pagination, brand filter, and multi-message full-delivery keyboard for
+ * browsing ALL unique motifs from model.xlsx on Telegram.
+ */
+export function catalogPaginationKeyboard(
+  catalog: CatalogPageResult
+): TelegramInlineKeyboardMarkup {
+  const brandCode = catalog.brand || "all";
+  const qTok = encodeCatalogQueryToken(catalog.query);
+  const rows: TelegramInlineKeyboardButton[][] = [];
+
+  if (catalog.totalPages > 1) {
+    const navRow: TelegramInlineKeyboardButton[] = [];
+    if (catalog.page > 1) {
+      navRow.push({
+        text: "Sebelumnya",
+        callback_data: fitCallbackData(`mf:${brandCode}:${catalog.page - 1}:${qTok}`),
+      });
+    }
+    navRow.push({
+      text: `Hal ${catalog.page}/${catalog.totalPages}`,
+      callback_data: fitCallbackData(`mf:${brandCode}:${catalog.page}:${qTok}`),
+    });
+    if (catalog.page < catalog.totalPages) {
+      navRow.push({
+        text: "Berikutnya",
+        callback_data: fitCallbackData(`mf:${brandCode}:${catalog.page + 1}:${qTok}`),
+      });
+    }
+    rows.push(navRow);
+  }
+
+  // Brand quick filter row
+  const brands: Array<[string, string]> = [
+    ["all", "Semua"],
+    ["iphone", "iPhone"],
+    ["samsung", "Samsung"],
+    ["google", "Pixel"],
+    ["vivo", "Vivo"],
+  ];
+  rows.push(
+    brands.map(([code, label]) => ({
+      text: brandCode === code ? `[${label}]` : label,
+      callback_data: fitCallbackData(`mf:${code}:1:${qTok}`),
+    }))
+  );
+
+  // Allow sending ALL unique motifs sequentially across multiple Telegram messages
+  if (catalog.totalPages > 1) {
+    rows.push([
+      {
+        text: `Kirim Semua (${catalog.totalMotifs} Motif) Bertahap`,
+        callback_data: fitCallbackData(`mfa:${brandCode}:0:${qTok}`),
+      },
+    ]);
+  }
+
+  return { inline_keyboard: rows };
+}
+
+/**
+ * Split the complete deduplicated motif list into Telegram-safe message chunks
+ * (<= maxChars each) so ZERO motifs are dropped due to the 4096-char limit.
+ */
+export function buildAllMotifChunks(
+  motifs: SelectableProduct[],
+  brand: string = "",
+  query: string = "",
+  maxChars: number = 3750
+): string[] {
+  const scopeParts: string[] = [];
+  if (query) scopeParts.push(`"${escapeHtml(query)}"`);
+  if (brand) scopeParts.push(brandDisplayLabel(brand));
+  const scopeLabel = scopeParts.length > 0 ? ` — ${scopeParts.join(" · ")}` : "";
+
+  if (motifs.length === 0) {
+    return [`<b>Daftar Motif${scopeLabel}</b>\nTidak ada motif yang cocok.`];
+  }
+
+  const lines = motifs.map((item, idx) => {
+    const skuPart = item.sku ? ` — <code>${escapeHtml(item.sku)}</code>` : "";
+    const brandText = item.brand || "-";
+    return `${idx + 1}. <b>${escapeHtml(item.motif)}</b>${skuPart} (${escapeHtml(brandText)})`;
+  });
+
+  const bodyChunks: string[] = [];
+  let current = "";
+  const bodyLimit = Math.max(1000, maxChars - 180);
+
+  for (const line of lines) {
+    const candidate = current ? `${current}\n${line}` : line;
+    if (candidate.length > bodyLimit) {
+      if (current) bodyChunks.push(current);
+      current = line;
+    } else {
+      current = candidate;
+    }
+  }
+  if (current) bodyChunks.push(current);
+
+  const totalParts = bodyChunks.length;
+  return bodyChunks.map((body, idx) => {
+    const header =
+      `<b>Seluruh Variasi Motif${scopeLabel} (Bagian ${idx + 1}/${totalParts})</b>\n` +
+      `Total: <b>${motifs.length} motif unik</b> tanpa duplikasi\n\n`;
+    return `${header}${body}`;
+  });
+}
+
 /**
  * Attach contextual action buttons beneath a normal RAG chat answer:
- * - "Pilih: <Motif>" for matched catalog products (so customer can confirm & deduct stock)
+ * - Catalog pagination + full multi-message delivery when browsing all/many motifs
+ * - "Pilih: <Motif>" for matched catalog products (up to 6 unique motifs)
  * - Quick +/- stock buttons when user queried a specific single iPhone model
  */
 export function ragReplyKeyboard(
   matchedProducts: SelectableProduct[] = [],
-  matchedStocks: StockItem[] = []
+  matchedStocks: StockItem[] = [],
+  catalog?: CatalogPageResult
 ): TelegramInlineKeyboardMarkup | undefined {
+  if (catalog && (catalog.mode === "all" || catalog.totalPages > 1)) {
+    return catalogPaginationKeyboard(catalog);
+  }
+
   const rows: TelegramInlineKeyboardButton[][] = [];
   const defaultModel = matchedStocks.length === 1 ? matchedStocks[0].model : "";
 
-  for (const prod of matchedProducts.slice(0, 3)) {
+  for (const prod of matchedProducts.slice(0, 6)) {
     const labelMotif = prod.motif.length > 26 ? `${prod.motif.slice(0, 25)}...` : prod.motif;
     const skuSuffix = prod.sku ? ` (${prod.sku})` : "";
     const withModel = defaultModel ? `pp:${prod.id}:${defaultModel}` : `pp:${prod.id}`;
@@ -470,8 +600,9 @@ export function orderConfirmationMessage(
     `• Tipe HP: <b>${escapeHtml(order.model || "Belum dipilih")}</b>\n` +
     `• Jumlah diambil: <b>${order.quantity} unit</b>\n` +
     `• Stok gudang saat ini: <b>${available} unit</b> (${stockLabel(available)})\n` +
-    `${warning}\n\n` +
-    `Tekan <b>Konfirmasi &amp; Ambil Stok</b> untuk mengurangi stok gudang, atau ketik <code>/konfirmasi ${escapeHtml(order.id)}</code>.`
+    `${warning}\n` +
+    customDesignLines(order) +
+    `\nTekan <b>Konfirmasi &amp; Ambil Stok</b> untuk mengurangi stok gudang, atau ketik <code>/konfirmasi ${escapeHtml(order.id)}</code>.`
   );
 }
 
@@ -519,13 +650,55 @@ export function orderConfirmedReceiptMessage(
 }
 
 function buyerLines(order: ProductOrder): string {
-  if (!order.customer_name && !order.contact && !order.address) return "";
+  if (!order.customer_name && !order.contact && !order.address && !order.design_brief) return "";
   return (
     `\n<b>Data Pembeli</b>\n` +
     (order.customer_name ? `• Nama: ${escapeHtml(order.customer_name)}\n` : "") +
     (order.contact ? `• Kontak: <code>${escapeHtml(order.contact)}</code>\n` : "") +
     (order.address ? `• Alamat: ${escapeHtml(order.address)}\n` : "") +
-    (order.note ? `• Catatan: ${escapeHtml(order.note)}\n` : "")
+    (order.note ? `• Catatan: ${escapeHtml(order.note)}\n` : "") +
+    customDesignLines(order)
+  );
+}
+
+/** Artwork details, shown only for custom casing orders. */
+export function customDesignLines(order: ProductOrder): string {
+  if (!order.design_id && !order.design_brief) return "";
+  return (
+    `• <b>Casing Custom</b> — desain dikirim pelanggan\n` +
+    (order.design_brief ? `• Keterangan desain: ${escapeHtml(order.design_brief)}\n` : "") +
+    (order.design_id ? `• ID desain: <code>${escapeHtml(order.design_id)}</code>\n` : "")
+  );
+}
+
+/** Step 1 of the Telegram custom flow: ask for the artwork. */
+export function customAskDesignMessage(order: ProductOrder): string {
+  return (
+    `<b>Casing Custom — Kirim Gambar Desain</b>\n\n` +
+    `• ID Pesanan: <code>${escapeHtml(order.id)}</code>\n` +
+    `• Tipe HP: <b>${escapeHtml(order.model || "Belum dipilih")}</b>\n` +
+    `• Jumlah: <b>${order.quantity} unit</b>\n\n` +
+    `Sekarang <b>kirim foto atau gambar desainnya</b> ke chat ini (PNG, JPG, atau WebP, maksimal 3 MB).\n` +
+    `Tulis keterangan desain di <b>caption</b> foto, misal: "gambar di tengah, tepi hitam".\n\n` +
+    `Setelah gambar masuk, saya kirim konfirmasi pesanannya.`
+  );
+}
+
+/** Step 2 of the Telegram custom flow: artwork received. */
+export function customDesignSavedMessage(order: ProductOrder): string {
+  return (
+    `<b>Gambar desain diterima.</b>\n\n` +
+    `• ID Pesanan: <code>${escapeHtml(order.id)}</code>\n` +
+    customDesignLines(order) +
+    `\nLanjut pilih tipe HP dan jumlah di pesan konfirmasi di bawah.`
+  );
+}
+
+/** Reply when a photo arrives but no custom order is waiting for it. */
+export function customDesignNoOrderMessage(): string {
+  return (
+    `Gambarnya sudah saya terima, tapi belum ada pesanan custom yang menunggu desain.\n\n` +
+    `Ketik <code>/custom</code> dulu untuk membuka pesanan casing custom, lalu kirim ulang gambarnya.`
   );
 }
 

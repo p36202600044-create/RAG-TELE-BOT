@@ -93,6 +93,9 @@
         setTextAll('[data-stat-models]', formatNumber(data.totalStockModels));
         setTextAll('[data-stat-units]', formatNumber(data.totalStockUnits));
         setTextAll('[data-stat-products]', formatNumber(data.totalProducts));
+        if (typeof data.totalUniqueMotifs === 'number') {
+          setTextAll('[data-stat-motifs]', formatNumber(data.totalUniqueMotifs));
+        }
         setTextAll('[data-stat-docs]', formatNumber(data.totalRagDocuments));
         window.dispatchEvent(new CustomEvent('flazz:stats', { detail: data }));
       })

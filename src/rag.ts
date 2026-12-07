@@ -1,10 +1,11 @@
 import {
+  CatalogPageResult,
   Env,
+  ProductItem,
   RagResponse,
   SelectableProduct,
   StockItem,
   StockMap,
-  ProductItem,
 } from "./types";
 import {
   ensureStockDb,
@@ -22,22 +23,286 @@ const kb = knowledgeBase as CompactKB;
 
 const STOPWORDS = new Set([
   "casing", "case", "cover", "hybrid", "custom", "hardcase", "softcase",
-  "premium", "motif", "motifnya", "desain", "design", "gambar", "sendiri",
-  "bisa", "boleh", "ada", "apa", "saja", "yang", "untuk", "harga", "stok",
-  "ready", "dan", "dengan", "halo", "kak", "saya", "mau", "cari", "minta",
-  "info", "produk", "tipe", "hp", "handphone", "phone", "apakah", "berapa",
-  "tersedia", "punya", "dijual", "jual", "tanya", "ingin", "pesan",
+  "hard", "soft", "premium", "motif", "motifnya", "desain", "design",
+  "gambar", "sendiri", "bisa", "boleh", "ada", "apa", "aja", "saja", "yang",
+  "untuk", "buat", "harga", "stok", "stock", "ready", "dan", "dengan", "di",
+  "ke", "dari", "halo", "kak", "saya", "aku", "mau", "cari", "minta", "lihat",
+  "tampilkan", "tunjukan", "tunjukkan", "kasih", "info", "produk", "product",
+  "tipe", "type", "hp", "handphone", "phone", "apakah", "berapa", "tersedia",
+  "punya", "dijual", "jual", "tanya", "ingin", "pesan", "semua", "seluruh",
+  "daftar", "list", "katalog", "catalog", "variasi", "pilihan", "lengkap",
+  "terbaru", "rekomendasi", "dong", "tolong", "ya", "nih", "sih", "nya",
+  "all", "show", "get", "me", "the", "for", "with", "of",
 ]);
 
 /**
- * Clean & tokenize text for keyword search
+ * Tokens that describe phone devices/models rather than visual design motifs.
+ * Kept in 100% parity with scripts/ingest.py.
+ */
+const DEVICE_TOKENS = new Set([
+  "hybrid", "hybri", "case", "casing", "cover", "hardcase", "softcase",
+  "hard", "soft", "custom", "premium", "motif", "motifnya", "desain",
+  "design", "gambar", "request", "hp", "handphone", "phone",
+  "iphone", "samsung", "galaxy", "google", "pixel", "vivo",
+  "iqoo", "oppo", "xiaomi", "redmi", "poco", "realme", "infinix", "oneplus",
+  "nokia", "huawei", "note", "tab", "z", "flip", "fold", "ultra", "plus",
+  "fe", "edge", "pro", "max", "air", "mini", "duo", "xr", "se", "xl",
+  "xs", "x", "lite", "5g", "4g", "zfold", "zflip", "magsf", "magsafe",
+]);
+
+const QUERY_SYNONYMS: Record<string, string[]> = {
+  bunga: ["flower", "floral", "rose", "sakura", "daisy", "botanical"],
+  mawar: ["rose", "floral", "flower"],
+  kayu: ["wood", "wooden"],
+  kucing: ["cat", "kitten", "kitty", "meow"],
+  anjing: ["dog", "puppy", "snoopy", "corgi"],
+  beruang: ["bear", "teddy", "panda"],
+  bebek: ["duck"],
+  naga: ["dragon", "wyvern"],
+  harimau: ["tiger"],
+  macan: ["tiger", "leopard"],
+  tengkorak: ["skull"],
+  kupu: ["butterfly"],
+  laut: ["sea", "ocean", "wave"],
+  ombak: ["wave", "sea"],
+  pantai: ["beach", "ocean", "sea", "sunset"],
+  gunung: ["mountain"],
+  astronot: ["astronaut", "space"],
+  angkasa: ["space", "galaxy", "astronaut"],
+  roket: ["rocket", "roket", "space"],
+  mobil: ["car", "jdm", "racing", "drift", "porsche", "ferrari", "lamborghini"],
+  motor: ["moto", "motorcycle", "racing", "vespa"],
+  bola: ["football", "soccer", "barcelona", "barca", "liverpool", "arsenal", "madrid", "chelsea", "united"],
+  lucu: ["cute", "kawaii", "chibi"],
+  kartun: ["cartoon", "disney", "doraemon", "snoopy", "mickey", "shinchan"],
+  abstrak: ["abstract", "abstrak"],
+  hitam: ["black", "dark", "monochrome"],
+  putih: ["white", "monochrome"],
+  merah: ["red"],
+  biru: ["blue"],
+  hijau: ["green"],
+  kuning: ["yellow"],
+  ungu: ["purple"],
+  emas: ["gold", "golden"],
+  jepang: ["japan", "japanese", "samurai", "oni", "sakura", "geisha"],
+  ular: ["snake"],
+  elang: ["eagle"],
+  serigala: ["wolf"],
+  singa: ["lion"],
+  kelinci: ["rabbit", "bunny"],
+  rubah: ["fox"],
+  ikan: ["fish", "koi"],
+  jamur: ["mushroom"],
+  bulan: ["moon"],
+  bintang: ["star"],
+  api: ["fire", "flame"],
+};
+
+/**
+ * Synonyms are declared one-way above (Indonesian word -> catalog words), but
+ * customers also type the catalog word. So the lookup table is expanded with
+ * reverse and sibling edges: "rose" then also reaches "flower"/"floral", which
+ * the one-way table missed (3 rose motifs vs 21 flower motifs in model.xlsx).
+ */
+const SYNONYM_LOOKUP: Record<string, string[]> = (() => {
+  const graph = new Map<string, Set<string>>();
+  const link = (a: string, b: string) => {
+    if (a === b) return;
+    if (!graph.has(a)) graph.set(a, new Set());
+    graph.get(a)!.add(b);
+  };
+  for (const [key, syns] of Object.entries(QUERY_SYNONYMS)) {
+    for (const syn of syns) {
+      link(key, syn);
+      link(syn, key);
+      for (const sibling of syns) link(syn, sibling);
+    }
+  }
+  const out: Record<string, string[]> = {};
+  for (const [word, set] of graph.entries()) out[word] = Array.from(set);
+  return out;
+})();
+
+function expandQueryTokens(tokens: string[]): { primary: string[]; expanded: string[] } {
+  const expanded = new Set<string>();
+  for (const tok of tokens) {
+    const syns = SYNONYM_LOOKUP[tok];
+    if (syns) {
+      for (const s of syns) {
+        if (!tokens.includes(s)) expanded.add(s);
+      }
+    }
+  }
+  return { primary: tokens, expanded: Array.from(expanded) };
+}
+
+/**
+ * Clean & tokenize text for general search.
  */
 function tokenize(text: string): string[] {
-  return text
+  return String(text || "")
     .toLowerCase()
     .replace(/[^a-z0-9\s]/g, " ")
     .split(/\s+/)
     .filter((t) => t.length > 1 && !STOPWORDS.has(t));
+}
+
+/**
+ * Whole words of a text, for matching a query token against a word rather than
+ * against any substring ("one" must not match the "one" inside "iPhone").
+ */
+function wordSet(text: string): Set<string> {
+  return new Set(
+    String(text || "")
+      .toLowerCase()
+      .replace(/[^a-z0-9\s]/g, " ")
+      .split(/\s+/)
+      .filter(Boolean)
+  );
+}
+
+/**
+ * Extract tokens that specifically describe a motif/SKU/theme (excluding phone
+ * brand & model tokens like "iphone", "16", "pro", "max", "samsung", "s24").
+ */
+export function extractMotifTokens(query: string): string[] {
+  return tokenize(query).filter((token) => {
+    if (DEVICE_TOKENS.has(token)) return false;
+    if (/^\d{1,3}[a-z]?$/.test(token)) return false;
+    if (/^[a-z]\d{1,3}[a-z]?$/.test(token)) return false;
+    if (/^iphone\d+/.test(token)) return false;
+    if (/^z(?:flip|fold)\d*/.test(token)) return false;
+    return true;
+  });
+}
+
+/**
+ * Extract a short canonical motif name from a listing title.
+ * Kept identical to scripts/ingest.py extract_motif().
+ */
+export function productMotif(name: string): string {
+  const tokens = String(name || "").split(/\s+/).filter(Boolean);
+  const kept = tokens.filter((token) => {
+    const low = token.toLowerCase().replace(/[^a-z0-9]/g, "");
+    if (!low) return false;
+    if (DEVICE_TOKENS.has(low)) return false;
+    if (/^\d{1,3}[a-z]?$/.test(low)) return false;
+    if (/^[a-z]\d{1,3}[a-z]?$/.test(low)) return false;
+    if (/^iphone\d+/.test(low)) return false;
+    if (/^z(?:flip|fold)\d*/.test(low)) return false;
+    return true;
+  });
+  const motif = kept.slice(0, 8).join(" ").trim();
+  if (motif.length >= 2) return motif;
+  return tokens.slice(-4).join(" ").slice(0, 60).trim() || String(name || "").slice(0, 60);
+}
+
+/**
+ * Stable id for a motif. Words are sorted so that "Snoopy Cute" and
+ * "Cute Snoopy" collapse into one motif instead of looking like two.
+ * Must stay identical to make_motif_id() in scripts/ingest.py.
+ */
+export function makeMotifId(motif: string): string {
+  const words = String(motif || "")
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, " ")
+    .split(/\s+/)
+    .filter(Boolean)
+    .sort();
+  return words.length > 0 ? `motif_${words.join("_")}` : "motif_unknown";
+}
+
+export function isCustomServiceProduct(p: ProductItem): boolean {
+  if (p.custom === true) return true;
+  if (!String(p.sku || "").trim() && /^request\s+casing/i.test(String(p.name || "").trim())) {
+    return true;
+  }
+  return false;
+}
+
+export function getProductMotif(p: ProductItem): string {
+  if (p.motif && p.motif.trim()) return p.motif.trim();
+  return productMotif(p.name);
+}
+
+export function getProductMotifId(p: ProductItem): string {
+  if (p.motifId && p.motifId.trim()) return p.motifId.trim();
+  return makeMotifId(getProductMotif(p));
+}
+
+function cleanSku(sku: string): string {
+  return String(sku || "")
+    .replace(/\s*-\s*/g, "-")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function displayBrand(brand: string, name: string): string {
+  if ((!brand || brand === "Universal/Lainnya") && /google\s+pixel|\bpixel\b/i.test(name)) {
+    return "Google Pixel";
+  }
+  if ((!brand || brand === "Universal/Lainnya") && /\bsamsung\b|\bgalaxy\b|z\s*(flip|fold)/i.test(name)) {
+    return "Samsung";
+  }
+  if ((!brand || brand === "Universal/Lainnya") && /\biphone\b/i.test(name)) {
+    return "iPhone";
+  }
+  if ((!brand || brand === "Universal/Lainnya") && /\b(vivo|iqoo)\b/i.test(name)) {
+    return "Vivo";
+  }
+  return brand || "-";
+}
+
+function brandGroup(brand: string, name: string): string {
+  const label = displayBrand(brand, name).toLowerCase();
+  if (label.includes("iphone")) return "iphone";
+  if (label.includes("samsung")) return "samsung";
+  if (label.includes("pixel") || label.includes("google")) return "google";
+  if (label.includes("vivo") || label.includes("iqoo")) return "vivo";
+  if (label.includes("xiaomi") || label.includes("redmi")) return "xiaomi";
+  if (label.includes("oppo")) return "oppo";
+  return "other";
+}
+
+export function normalizeBrandFilter(raw: string): string {
+  const v = String(raw || "").trim().toLowerCase();
+  if (!v || v === "all" || v === "semua") return "";
+  if (v.includes("iphone") || v === "ip" || v === "apple") return "iphone";
+  if (v.includes("samsung") || v.includes("galaxy") || v.includes("flip") || v.includes("fold") || v === "sm") {
+    return "samsung";
+  }
+  if (v.includes("google") || v.includes("pixel") || v === "gp") return "google";
+  if (v.includes("vivo") || v.includes("iqoo") || v === "vv") return "vivo";
+  if (v.includes("xiaomi") || v.includes("redmi") || v.includes("poco")) return "xiaomi";
+  if (v.includes("oppo")) return "oppo";
+  return "";
+}
+
+export function brandDisplayLabel(brandKey: string): string {
+  switch (brandKey) {
+    case "iphone":
+      return "iPhone";
+    case "samsung":
+      return "Samsung";
+    case "google":
+      return "Google Pixel";
+    case "vivo":
+      return "Vivo";
+    case "xiaomi":
+      return "Xiaomi/Redmi";
+    case "oppo":
+      return "Oppo";
+    default:
+      return "Semua Merek";
+  }
+}
+
+function wantedBrand(query: string): string {
+  if (/\biphone\b/i.test(query)) return "iphone";
+  if (/\b(samsung|galaxy)\b|z\s*(flip|fold)/i.test(query)) return "samsung";
+  if (/\b(pixel|google)\b/i.test(query)) return "google";
+  if (/\b(vivo|iqoo)\b/i.test(query)) return "vivo";
+  return "";
 }
 
 /**
@@ -78,7 +343,6 @@ export function findMatchingStock(
       patterns.push({ model, phrase: shortModel });
     }
 
-    // Handle slash-combined stock models like "iPhone 12/12 Pro", "iPhone X / XS", "iPhone 16e / 17e"
     if (model.includes("/")) {
       const parts = model
         .replace(/^iphone\s*/i, "")
@@ -94,7 +358,6 @@ export function findMatchingStock(
     }
   }
 
-  // Sort longest phrases first so specific models always match before shorter prefixes
   patterns.sort((a, b) => b.phrase.length - a.phrase.length);
 
   for (const { model, phrase } of patterns) {
@@ -126,100 +389,525 @@ export function toSelectableProduct(
   p: ProductItem,
   stockMap: StockMap
 ): SelectableProduct {
+  const brand = displayBrand(p.brand, p.name);
+  const motif = getProductMotif(p);
+  const motifId = getProductMotifId(p);
+  const sku = p.sku ? cleanSku(p.sku) : "";
   return {
     id: p.id,
-    sku: p.sku ? cleanSku(p.sku) : "",
-    motif: productMotif(p.name),
+    sku,
+    motif,
+    motifId,
     name: p.name,
-    brand: displayBrand(p.brand, p.name),
+    brand,
+    brands: [brand],
+    skus: sku ? [sku] : [],
+    listingsCount: 1,
+    variantsCount: (p.vars || []).length,
     cover: p.cover && p.cover.startsWith("http") ? p.cover : undefined,
     compatibleStockModels: mapProductVarsToStockModels(p.vars || [], stockMap),
   };
 }
 
-/**
- * In-memory keyword/BM25 style search across products
- */
-export function searchProducts(
-  query: string,
-  limit: number = 5,
-  brandFilter: string = ""
-): Array<{ product: ProductItem; score: number }> {
-  const qTokens = tokenize(query);
-  if (qTokens.length === 0) return [];
+interface InternalMotifGroup {
+  motifId: string;
+  motif: string;
+  products: ProductItem[];
+  brands: string[];
+  skus: string[];
+  allVars: string[];
+  primary: ProductItem;
+  score: number;
+}
 
-  const scored: Array<{ product: ProductItem; score: number }> = [];
-
-  for (const p of kb.products) {
-    // Skip placeholder/custom-service listings and listings without variants:
-    // they carry no SKU or compatible types and pollute motif recommendations.
-    if (!p.vars || p.vars.length === 0) continue;
-    if (brandFilter && brandGroup(p.brand, p.name) !== brandFilter) continue;
-
-    let score = 0;
-    const nameLower = p.name.toLowerCase();
-    const skuLower = p.sku.toLowerCase();
-    const brandLower = p.brand.toLowerCase();
-    const varsLower = p.vars.map((v) => v.toLowerCase()).join(" ");
-
-    for (const token of qTokens) {
-      // Exact SKU match is highest priority
-      if (skuLower && skuLower.includes(token)) score += 15;
-      // Name match
-      if (nameLower.includes(token)) score += 6;
-      // Variation/compatible model match
-      if (varsLower.includes(token)) score += 4;
-      // Brand match
-      if (brandLower.includes(token)) score += 3;
-    }
-
-    // Prefer complete catalog rows over rows missing a SKU.
-    if (score > 0 && p.sku) score += 2;
-
-    // Bonus for phrase match
-    if (nameLower.includes(query.toLowerCase().trim())) {
-      score += 20;
-    }
-
-    if (score >= 6) {
-      scored.push({ product: p, score });
+function pickBestRepresentative(products: ProductItem[], preferredBrand: string): ProductItem {
+  let best = products[0];
+  let bestRank = -1;
+  for (const p of products) {
+    let rank = 0;
+    if (preferredBrand && brandGroup(p.brand, p.name) === preferredBrand) rank += 20;
+    else if (brandGroup(p.brand, p.name) === "iphone") rank += 5;
+    if (p.cover && p.cover.startsWith("http")) rank += 8;
+    if (p.sku && p.sku.trim()) rank += 4;
+    if (p.vars && p.vars.length > 0) rank += 2;
+    if (rank > bestRank) {
+      bestRank = rank;
+      best = p;
     }
   }
+  return best;
+}
 
-  scored.sort((a, b) => b.score - a.score);
-  return scored.slice(0, limit);
+function groupToSelectable(
+  group: InternalMotifGroup,
+  stockMap: StockMap,
+  includeCompatibleModels: boolean = true
+): SelectableProduct {
+  const p = group.primary;
+  const sku = p.sku ? cleanSku(p.sku) : group.skus[0] || "";
+  const brand = group.brands.join(", ");
+  const cover =
+    (p.cover && p.cover.startsWith("http") ? p.cover : undefined) ||
+    group.products.find((it) => it.cover && it.cover.startsWith("http"))?.cover;
+  return {
+    id: p.id,
+    sku,
+    motif: group.motif,
+    motifId: group.motifId,
+    name: p.name,
+    brand,
+    brands: group.brands,
+    skus: group.skus,
+    listingsCount: group.products.length,
+    variantsCount: group.allVars.length,
+    cover,
+    compatibleStockModels: includeCompatibleModels
+      ? mapProductVarsToStockModels(group.allVars, stockMap)
+      : [],
+  };
 }
 
 /**
- * Main RAG Query Processor
+ * Build the deduplicated unique motif index across ALL products from model.xlsx.
+ * Every unique motif_id appears at most once (zero duplicate motifs).
+ */
+function buildUniqueMotifGroups(options: {
+  brand?: string;
+  query?: string;
+} = {}): { groups: InternalMotifGroup[]; totalListings: number } {
+  const brandFilter = normalizeBrandFilter(options.brand || "");
+  const rawQuery = String(options.query || "").trim();
+  const motifTokens = rawQuery ? extractMotifTokens(rawQuery) : [];
+  const rawTokens = rawQuery ? tokenize(rawQuery) : [];
+  const activeTokens = motifTokens.length > 0 ? motifTokens : rawTokens;
+  const { expanded: synonymTokens } = expandQueryTokens(activeTokens);
+  const cleanPhrase = activeTokens.join(" ").trim();
+  const rawQueryLower = rawQuery.toLowerCase();
+
+  const byMotifId = new Map<string, ProductItem[]>();
+  let totalListings = 0;
+
+  for (const p of kb.products) {
+    if (isCustomServiceProduct(p)) continue;
+    if (brandFilter && brandGroup(p.brand, p.name) !== brandFilter) continue;
+
+    totalListings += 1;
+    const mid = getProductMotifId(p);
+    let bucket = byMotifId.get(mid);
+    if (!bucket) {
+      bucket = [];
+      byMotifId.set(mid, bucket);
+    }
+    bucket.push(p);
+  }
+
+  const groups: InternalMotifGroup[] = [];
+
+  for (const [motifId, products] of byMotifId.entries()) {
+    const primary = pickBestRepresentative(products, brandFilter);
+    const motif = getProductMotif(primary);
+    const brandSet = new Set<string>();
+    const skuSet = new Set<string>();
+    const varSet = new Set<string>();
+
+    for (const p of products) {
+      brandSet.add(displayBrand(p.brand, p.name));
+      if (p.sku && p.sku.trim()) skuSet.add(cleanSku(p.sku));
+      for (const v of p.vars || []) {
+        if (v && !/^type\s*hp\s*lain/i.test(v)) varSet.add(v);
+      }
+    }
+
+    let score = 0;
+    if (activeTokens.length > 0) {
+      const motifLower = motif.toLowerCase();
+      const motifWords = new Set(motifLower.replace(/[^a-z0-9\s]/g, " ").split(/\s+/).filter(Boolean));
+      const skusLower = Array.from(skuSet).map((s) => s.toLowerCase());
+      // Whole-word sets: substring matching made "one" hit the "one" inside
+      // "iPhone", which flooded search results with unrelated motifs.
+      const nameWords = wordSet(products.map((p) => p.name).join(" "));
+      const varWords = wordSet(Array.from(varSet).join(" "));
+
+      // Exact SKU match
+      if (rawQueryLower && skusLower.some((s) => s === rawQueryLower || s === cleanSku(rawQueryLower))) {
+        score += 100;
+      }
+
+      // Phrase match in motif
+      if (cleanPhrase.length >= 2 && motifLower.includes(cleanPhrase)) {
+        score += 45;
+      }
+      if (cleanPhrase.length >= 2 && motifLower === cleanPhrase) {
+        score += 30;
+      }
+
+      let matchedTokenCount = 0;
+      for (const tok of activeTokens) {
+        let tokHit = false;
+        if (motifWords.has(tok)) {
+          score += 20;
+          tokHit = true;
+        } else if (motifLower.includes(tok)) {
+          score += 12;
+          tokHit = true;
+        }
+        if (skusLower.some((s) => s.includes(tok))) {
+          score += 16;
+          tokHit = true;
+        }
+        if (!tokHit && nameWords.has(tok)) {
+          score += 6;
+          tokHit = true;
+        }
+        if (!tokHit && varWords.has(tok)) {
+          score += 3;
+          tokHit = true;
+        }
+        if (tokHit) matchedTokenCount += 1;
+      }
+
+      // Bonus when all motif tokens match
+      if (matchedTokenCount === activeTokens.length && activeTokens.length > 1) {
+        score += 15;
+      }
+
+      // Bilingual synonym matching (lower weight than direct token matches)
+      for (const syn of synonymTokens) {
+        if (motifWords.has(syn)) {
+          score += 12;
+        } else if (motifLower.includes(syn)) {
+          score += 7;
+        }
+      }
+
+      if (score <= 0) continue;
+    }
+
+    groups.push({
+      motifId,
+      motif,
+      products,
+      brands: Array.from(brandSet),
+      skus: Array.from(skuSet),
+      allVars: Array.from(varSet),
+      primary,
+      score,
+    });
+  }
+
+  if (activeTokens.length > 0) {
+    groups.sort(
+      (a, b) =>
+        b.score - a.score ||
+        b.products.length - a.products.length ||
+        a.motif.localeCompare(b.motif, "id")
+    );
+  } else {
+    groups.sort((a, b) => a.motif.localeCompare(b.motif, "id"));
+  }
+
+  return { groups, totalListings };
+}
+
+/**
+ * Total unique catalog motifs dynamically computed from model.xlsx ingestion.
+ */
+export function getTotalUniqueMotifCount(brand: string = ""): number {
+  return buildUniqueMotifGroups({ brand }).groups.length;
+}
+
+/**
+ * Telegram caps callback_data at 64 bytes, so a paginated catalog query has to
+ * travel inside a button in a shortened form. Page 1 and page 2 must be built
+ * from the EXACT same query string, otherwise the two pages slice different
+ * result sets and motifs are skipped or repeated. So every catalog listing
+ * canonicalizes its query through here first.
+ *
+ * shortcut: queries longer than 40 chars lose their trailing words (cut on a
+ * word boundary, never mid-word). Fine for browsing; revisit if users start
+ * searching with more than ~6 motif words.
+ */
+export const CATALOG_QUERY_MAX = 40;
+
+export function canonicalCatalogQuery(query: string): string {
+  const norm = String(query || "")
+    .trim()
+    .toLowerCase()
+    .replace(/:/g, " ")
+    .replace(/\s+/g, " ");
+  if (norm.length <= CATALOG_QUERY_MAX) return norm;
+  const cut = norm.slice(0, CATALOG_QUERY_MAX);
+  const lastSpace = cut.lastIndexOf(" ");
+  return (lastSpace > 0 ? cut.slice(0, lastSpace) : cut).trim();
+}
+
+/**
+ * Return ALL unique motifs (deduplicated by motifId) without any hard limit.
+ */
+export function getAllCatalogMotifs(options: {
+  brand?: string;
+  query?: string;
+  stockMap?: StockMap;
+} = {}): SelectableProduct[] {
+  const stockMap = options.stockMap || kb.stock;
+  const { groups } = buildUniqueMotifGroups({
+    brand: options.brand,
+    query: canonicalCatalogQuery(options.query || ""),
+  });
+  return groups.map((g) => groupToSelectable(g, stockMap));
+}
+
+/**
+ * Paginated unique motif catalog listing shared identically by Website and Telegram Bot.
+ */
+export function listCatalogMotifsPage(options: {
+  brand?: string;
+  query?: string;
+  page?: number;
+  pageSize?: number;
+  stockMap?: StockMap;
+  mode?: "all" | "search";
+} = {}): CatalogPageResult {
+  const brand = normalizeBrandFilter(options.brand || "");
+  const query = canonicalCatalogQuery(options.query || "");
+  const stockMap = options.stockMap || kb.stock;
+  const { groups, totalListings } = buildUniqueMotifGroups({ brand, query });
+
+  const totalMotifs = groups.length;
+  const pageSize = Math.min(200, Math.max(1, Math.round(Number(options.pageSize) || 20)));
+  const totalPages = Math.max(1, Math.ceil(totalMotifs / pageSize));
+  const page = Math.max(1, Math.min(totalPages, Math.round(Number(options.page) || 1)));
+  const start = (page - 1) * pageSize;
+  const items = groups.slice(start, start + pageSize).map((g) => groupToSelectable(g, stockMap));
+
+  return {
+    mode: options.mode || (query ? "search" : "all"),
+    brand,
+    query,
+    page,
+    pageSize,
+    totalPages,
+    totalMotifs,
+    totalListings,
+    items,
+  };
+}
+
+/**
+ * Deduplicated keyword search across ALL catalog products (including items
+ * without SKU or without variations). Deduplicates strictly by motifId so
+ * multiple SKUs of the same motif never crowd out other motifs.
+ */
+export function searchProducts(
+  query: string,
+  limit: number = 12,
+  brandFilter: string = ""
+): Array<{ product: ProductItem; score: number }> {
+  const { groups } = buildUniqueMotifGroups({ brand: brandFilter, query });
+  const safeLimit = limit > 0 ? limit : groups.length;
+  return groups.slice(0, safeLimit).map((g) => ({
+    product: g.primary,
+    score: g.score,
+  }));
+}
+
+export interface CatalogListIntent {
+  isListAll: boolean;
+  brand: string;
+  themeQuery: string;
+}
+
+/**
+ * Detect whether a user query is asking to list/browse all motifs (globally,
+ * by phone brand, or by theme) rather than asking a narrow Q&A question.
+ */
+export function detectCatalogListIntent(query: string): CatalogListIntent {
+  const q = String(query || "").trim();
+  const brand = wantedBrand(q);
+  const motifTokens = extractMotifTokens(q);
+  const themeQuery = motifTokens.join(" ");
+
+  // Explicit "show all / list all motifs" phrasing
+  const explicitAllPattern =
+    /\b(semua|seluruh|daftar|list|katalog|catalog|tampilkan\s+semua|lihat\s+semua|all)\b.*\b(motif|desain|design|variasi|produk|casing|case)\b|\b(motif|desain|design|variasi)\b.*\b(semua|seluruh|lengkap|apa\s+saja|apa\s+aja|tersedia|yang\s+ada|all)\b/i;
+
+  if (explicitAllPattern.test(q)) {
+    return { isListAll: true, brand, themeQuery };
+  }
+
+  // User mentions motif/desain/katalog/variasi without any specific motif keyword
+  // e.g. "casing samsung s24 ada motif apa?", "motif casing iphone", "variasi motif"
+  const asksAboutMotif = /\b(motif|motifnya|desain|design|katalog|variasi|pilihan)\b/i.test(q);
+  const asksCustomOnly = /\b(custom\s+(gambar|desain|foto)|gambar\s+sendiri|desain\s+sendiri|request\s+desain)\b/i.test(q);
+  if (asksAboutMotif && motifTokens.length === 0 && !asksCustomOnly) {
+    return { isListAll: true, brand, themeQuery: "" };
+  }
+
+  return { isListAll: false, brand, themeQuery };
+}
+
+function escapeHtmlBasic(value: unknown): string {
+  return String(value == null ? "" : value)
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;");
+}
+
+/**
+ * Format a clean, deterministic, emoji-free HTML catalog answer shared by
+ * Website and Telegram Bot.
+ */
+export function formatCatalogPageAnswer(
+  catalog: CatalogPageResult,
+  matchedStocks: StockItem[] = [],
+  options: { isTelegram?: boolean } = {}
+): string {
+  const lines: string[] = [];
+
+  if (matchedStocks.length > 0) {
+    lines.push("<b>Stok casing</b>");
+    for (const s of matchedStocks.slice(0, 4)) {
+      lines.push(
+        `• ${escapeHtmlBasic(s.model)} — <b>${s.total_stock} unit</b> (${stockLabel(s.total_stock)})`
+      );
+    }
+    lines.push("");
+  }
+
+  const scopeParts: string[] = [];
+  if (catalog.query) scopeParts.push(`"${escapeHtmlBasic(catalog.query)}"`);
+  if (catalog.brand) scopeParts.push(brandDisplayLabel(catalog.brand));
+  const scopeLabel = scopeParts.length > 0 ? ` — ${scopeParts.join(" · ")}` : "";
+
+  if (catalog.totalMotifs === 0) {
+    lines.push(
+      `<b>Katalog Motif${scopeLabel}</b>`,
+      `Tidak ditemukan motif yang cocok dengan pencarian tersebut.`,
+      "",
+      `Coba kata kunci lain atau ketik "tampilkan semua motif" untuk melihat seluruh katalog.`
+    );
+    return lines.join("\n");
+  }
+
+  const startNum = (catalog.page - 1) * catalog.pageSize + 1;
+  const endNum = startNum + catalog.items.length - 1;
+
+  lines.push(
+    `<b>Daftar Variasi Motif Produk${scopeLabel}</b>`,
+    `Total: <b>${catalog.totalMotifs} motif unik</b> (dari ${catalog.totalListings} produk di model.xlsx)`,
+    `Menampilkan: <b>${startNum}–${endNum}</b> · Halaman <b>${catalog.page}/${catalog.totalPages}</b>`,
+    ""
+  );
+
+  catalog.items.forEach((item, idx) => {
+    const num = startNum + idx;
+    const skuPart = item.sku ? ` — <code>${escapeHtmlBasic(item.sku)}</code>` : "";
+    const brandText = item.brand || "-";
+    const varInfo =
+      item.variantsCount && item.variantsCount > 0 ? ` · ${item.variantsCount} tipe` : "";
+    lines.push(
+      `${num}. <b>${escapeHtmlBasic(item.motif)}</b>${skuPart} (${escapeHtmlBasic(brandText)}${varInfo})`
+    );
+  });
+
+  lines.push("");
+  if (catalog.totalPages > 1) {
+    lines.push(
+      options.isTelegram
+        ? `Gunakan tombol <b>Berikutnya</b> untuk halaman lain atau <b>Kirim Semua Bertahap</b> untuk menerima seluruh ${catalog.totalMotifs} motif unik.`
+        : `Gunakan tombol navigasi halaman atau <b>Tampilkan Semua</b> di bawah untuk melihat seluruh ${catalog.totalMotifs} motif unik.`
+    );
+  } else {
+    lines.push(`Seluruh ${catalog.totalMotifs} motif unik yang cocok telah ditampilkan tanpa duplikasi.`);
+  }
+
+  return lines.join("\n");
+}
+
+/**
+ * Main RAG Query Processor — unified for Website and Telegram Bot.
  */
 export interface ChatTurn {
   role: "user" | "assistant";
   content: string;
 }
 
+export interface ProcessRagOptions {
+  catalogPage?: number;
+  catalogPageSize?: number;
+  isTelegram?: boolean;
+}
+
 export async function processRagQuery(
   query: string,
   env: Env,
-  history: ChatTurn[] = []
+  history: ChatTurn[] = [],
+  options: ProcessRagOptions = {}
 ): Promise<RagResponse> {
   const stockDbReady = await ensureStockDb(env);
   const stockMap = await getStockMap(env);
+  const stockItems = Object.values(stockMap);
+  const totalUniqueMotifs = getTotalUniqueMotifCount();
   const matchedStocks = findMatchingStock(query, stockMap);
   const targetBrand = wantedBrand(query);
-  const queryTokens = tokenize(query);
+  const motifTokens = extractMotifTokens(query);
+  const listIntent = detectCatalogListIntent(query);
+
+  // 0. Deterministic Full-Catalog / All-Motifs Listing Mode
+  // Guarantees 100% motif coverage without vector Top-K truncation or LLM caps.
+  if (listIntent.isListAll) {
+    const pageSize = options.catalogPageSize || (options.isTelegram ? 25 : 20);
+    const page = options.catalogPage || 1;
+    const catalog = listCatalogMotifsPage({
+      brand: listIntent.brand,
+      query: listIntent.themeQuery,
+      page,
+      pageSize,
+      stockMap,
+      mode: listIntent.themeQuery ? "search" : "all",
+    });
+
+    const sources: Array<{ id: string; title: string; type: string; score?: number }> = [];
+    for (const s of matchedStocks) {
+      sources.push({ id: `stock_${s.model}`, title: `Stok ${s.model}`, type: "stock" });
+    }
+    sources.push({
+      id: "catalog_all_motifs",
+      title: `Katalog model.xlsx (${catalog.totalMotifs} motif unik / ${catalog.totalListings} produk)`,
+      type: "product",
+    });
+
+    const answer = formatCatalogPageAnswer(catalog, matchedStocks, {
+      isTelegram: options.isTelegram,
+    });
+
+    return {
+      answer,
+      topProductPhoto: catalog.items.length === 1 ? catalog.items[0].cover : undefined,
+      matchedProducts: catalog.items,
+      matchedStocks,
+      catalog,
+      sources,
+      trace: {
+        stockSource: stockDbReady ? "d1" : "snapshot",
+        stockModels: stockItems.length,
+        stockUnits: stockItems.reduce((sum, item) => sum + item.total_stock, 0),
+        vectorUsed: false,
+        vectorMatches: 0,
+        productMatches: catalog.totalMotifs,
+        uniqueMotifsTotal: totalUniqueMotifs,
+        contextDocs: catalog.items.length + matchedStocks.length,
+        generatedBy: "catalog",
+      },
+    };
+  }
+
   let relevantDocs: string[] = [];
   let sources: Array<{ id: string; title: string; type: string; score?: number }> = [];
   const sourceKeys = new Set<string>();
-  const seenProductKeys = new Set<string>();
-  const selectableProducts: SelectableProduct[] = [];
+  const seenMotifIds = new Set<string>();
+  const orderedProducts: SelectableProduct[] = [];
   let topPhoto: string | undefined = undefined;
-
-  function addSelectableProduct(p: ProductItem | null | undefined) {
-    if (!p || selectableProducts.length >= 3) return;
-    if (selectableProducts.some((item) => item.id === p.id)) return;
-    selectableProducts.push(toSelectableProduct(p, stockMap));
-  }
   let vectorMatches = 0;
   let productMatches = 0;
   let aiGenerated = false;
@@ -247,19 +935,16 @@ export async function processRagQuery(
       });
     }
   } else if (isStockQuery && /iphone/i.test(query)) {
-    // User asking generally about iPhone stock without specific model
-    const topStocked = Object.values(stockMap)
+    const topStocked = stockItems
+      .slice()
       .sort((a, b) => b.total_stock - a.total_stock)
       .slice(0, 5)
       .map((s) => `${s.model}: ${s.total_stock} unit`)
       .join(", ");
 
-    const totalUnits = Object.values(stockMap).reduce(
-      (sum, item) => sum + item.total_stock,
-      0
-    );
+    const totalUnits = stockItems.reduce((sum, item) => sum + item.total_stock, 0);
     relevantDocs.push(
-      `[STOK GUDANG MASTER] Flazzstore memiliki ${Object.keys(stockMap).length} tipe iPhone dengan total ${totalUnits} unit. Model stok terbanyak saat ini: ${topStocked}. Total model lengkap dari iPhone 7 Plus hingga iPhone 18 Pro Max.`
+      `[STOK GUDANG MASTER] Flazzstore memiliki ${stockItems.length} tipe iPhone dengan total ${totalUnits} unit. Model stok terbanyak saat ini: ${topStocked}. Total model lengkap dari iPhone 7 Plus hingga iPhone 18 Pro Max.`
     );
     addSource({
       id: "stock_master",
@@ -268,140 +953,163 @@ export async function processRagQuery(
     });
   }
 
-  // 2. Vector Search (if Cloudflare Vectorize is bound)
+  // 2. Motif / Product Search (only when query actually contains motif/theme/SKU keywords,
+  // preventing stock-only questions like "Stok iPhone 15 Pro Max" from pulling random motifs)
   let vectorUsed = false;
-  if (env.VECTOR_INDEX && env.AI) {
-    try {
-      const embeddingModel = env.EMBEDDING_MODEL || "@cf/baai/bge-m3";
-      const embedRes: any = await env.AI.run(embeddingModel, {
-        text: [query],
-      });
+  let searchCatalog: CatalogPageResult | undefined = undefined;
 
-      const vector = embedRes.data?.[0] || embedRes[0];
-      if (vector && Array.isArray(vector)) {
-        const queryRes: any = await env.VECTOR_INDEX.query(vector, {
-          topK: 6,
-          returnMetadata: "all",
+  if (motifTokens.length > 0) {
+    const themeQuery = motifTokens.join(" ");
+
+    // 2a. Full deduplicated motif search across ALL 1,113 catalog motif listings
+    const fullSearch = buildUniqueMotifGroups({
+      brand: targetBrand,
+      query: themeQuery,
+    });
+    productMatches = fullSearch.groups.length;
+
+    // 2b. Semantic Vectorize augmentation (Top-K=24, deduplicated strictly by motifId)
+    const vectorExtraProducts: Array<{ product: ProductItem; score: number }> = [];
+    if (env.VECTOR_INDEX && env.AI) {
+      try {
+        const embeddingModel = env.EMBEDDING_MODEL || "@cf/baai/bge-m3";
+        const embedRes: any = await env.AI.run(embeddingModel, {
+          text: [query],
         });
 
-        if (queryRes.matches && queryRes.matches.length > 0) {
-          vectorUsed = true;
-          vectorMatches = queryRes.matches.length;
-          for (const match of queryRes.matches) {
-            const meta = match.metadata || {};
-            const metaType = String(meta.type || "");
+        const vector = embedRes.data?.[0] || embedRes[0];
+        if (vector && Array.isArray(vector)) {
+          const queryRes: any = await env.VECTOR_INDEX.query(vector, {
+            topK: 24,
+            returnMetadata: "all",
+          });
 
-            // Stock documents are already sourced live from D1 above. Use them
-            // only as a fallback when the direct stock match missed the model,
-            // and never render them as catalog entries.
-            if (metaType === "stock_item") {
-              if (
-                meta.model &&
-                !matchedStocks.some((s) => s.model === meta.model)
-              ) {
-                relevantDocs.push(
-                  `[STOK GUDANG] Tipe: ${meta.model} | Total tersedia: ${meta.total_stock} unit`
-                );
-                addSource({
-                  id: match.id,
-                  title: `Stok ${meta.model}`,
-                  type: "vector_match",
-                  score: match.score,
-                });
+          if (queryRes.matches && queryRes.matches.length > 0) {
+            vectorUsed = true;
+            vectorMatches = queryRes.matches.length;
+            const minScore = 0.42;
+
+            for (const match of queryRes.matches) {
+              if (typeof match.score === "number" && match.score < minScore) continue;
+              const meta = match.metadata || {};
+              const metaType = String(meta.type || "");
+
+              if (metaType === "stock_item") {
+                if (
+                  meta.model &&
+                  !matchedStocks.some((s) => s.model === meta.model)
+                ) {
+                  relevantDocs.push(
+                    `[STOK GUDANG] Tipe: ${meta.model} | Total tersedia: ${meta.total_stock} unit`
+                  );
+                  addSource({
+                    id: match.id,
+                    title: `Stok ${meta.model}`,
+                    type: "vector_match",
+                    score: match.score,
+                  });
+                }
+                continue;
               }
-              continue;
-            }
-            if (metaType === "stock_overview") continue;
-            if (
-              targetBrand &&
-              brandGroup(meta.brand || "", meta.title || meta.name || "") !== targetBrand
-            ) {
-              continue;
-            }
+              if (metaType === "stock_overview") continue;
+              if (meta.is_custom_service === true) continue;
 
-            const motif = productMotif(meta.title || meta.name || "");
-            const productKey = String(meta.sku || motif).toLowerCase();
-            if (seenProductKeys.has(productKey)) continue;
+              const catalogMatch =
+                findProductByIdOrSku(String(meta.product_id || "")) ||
+                findProductByIdOrSku(String(meta.sku || ""));
+              if (!catalogMatch || isCustomServiceProduct(catalogMatch)) continue;
 
-            // Placeholder listings for the custom-design service are not real
-            // catalog motifs and must not become photo captions or sources.
-            if (
-              !String(meta.sku || "").trim() &&
-              /request|desain\s+gambar|custom/i.test(meta.title || meta.name || "")
-            ) {
-              continue;
+              if (
+                targetBrand &&
+                brandGroup(catalogMatch.brand, catalogMatch.name) !== targetBrand
+              ) {
+                continue;
+              }
+
+              const mid = getProductMotifId(catalogMatch);
+              if (seenMotifIds.has(mid)) continue;
+
+              // Only accept semantic neighbors when keyword search had few hits,
+              // or when vector score is genuinely strong (>= 0.58)
+              const motifWords = tokenize(getProductMotif(catalogMatch));
+              const hasLexicalOverlap = motifWords.some((t) => motifTokens.includes(t));
+              if (!hasLexicalOverlap && (typeof match.score !== "number" || match.score < 0.58)) {
+                continue;
+              }
+
+              vectorExtraProducts.push({ product: catalogMatch, score: match.score || 0.5 });
             }
-
-            // Vector recall is intentionally broad. Keep a product only when
-            // its motif words actually appear in the question, otherwise a
-            // generic question pulls in random anime/car designs.
-            const motifTokens = tokenize(motif);
-            const hasOverlap = motifTokens.some((token) =>
-              queryTokens.includes(token)
-            );
-            if (!hasOverlap) continue;
-
-            seenProductKeys.add(productKey);
-
-            if (meta.text) {
-              relevantDocs.push(`[KATALOG VECTOR] ${cleanVectorText(meta.text, query)}`);
-            } else if (meta.name) {
-              const types = Array.isArray(meta.vars)
-                ? meta.vars
-                : String(meta.vars || "").split(/\s*,\s*/);
-              relevantDocs.push(
-                `[KATALOG] Motif: ${motif} | SKU: ${meta.sku ? cleanSku(meta.sku) : "-"} | Brand: ${meta.brand || "-"} | Contoh tipe: ${formatProductTypes(types, 5, meta.brand, query)}`
-              );
-            }
-            if (!topPhoto && meta.cover_image) {
-              topPhoto = meta.cover_image;
-            }
-            const catalogMatch =
-              findProductByIdOrSku(String(meta.product_id || "")) ||
-              findProductByIdOrSku(String(meta.sku || ""));
-            addSelectableProduct(catalogMatch);
-            addSource({
-              id: match.id,
-              title: motif || meta.sku || match.id,
-              type: "vector_match",
-              score: match.score,
-            });
           }
         }
+      } catch (vErr) {
+        console.warn("Vectorize search error, falling back to local index:", vErr);
       }
-    } catch (vErr) {
-      console.warn("Vectorize search error, falling back to local index:", vErr);
+    }
+
+    // 2c. Merge deterministic motif groups first, then high-confidence unique semantic matches
+    for (const group of fullSearch.groups) {
+      if (seenMotifIds.has(group.motifId)) continue;
+      seenMotifIds.add(group.motifId);
+      orderedProducts.push(groupToSelectable(group, stockMap));
+    }
+
+    for (const vItem of vectorExtraProducts) {
+      const mid = getProductMotifId(vItem.product);
+      if (seenMotifIds.has(mid)) continue;
+      seenMotifIds.add(mid);
+      orderedProducts.push(toSelectableProduct(vItem.product, stockMap));
+    }
+
+    productMatches = orderedProducts.length;
+
+    // Build paginated search catalog payload so Website & Telegram can browse ALL matched unique motifs
+    if (orderedProducts.length > 0) {
+      const pageSize = options.catalogPageSize || (options.isTelegram ? 25 : 20);
+      const totalPages = Math.max(1, Math.ceil(orderedProducts.length / pageSize));
+      const page = Math.max(1, Math.min(totalPages, options.catalogPage || 1));
+      const start = (page - 1) * pageSize;
+
+      searchCatalog = {
+        mode: "search",
+        brand: targetBrand,
+        query: themeQuery,
+        page,
+        pageSize,
+        totalPages,
+        totalMotifs: orderedProducts.length,
+        totalListings: fullSearch.totalListings,
+        items: orderedProducts.slice(start, start + pageSize),
+      };
+
+      // Feed up to 12 diverse unique motifs into LLM context (no artificial 3-item cap!)
+      const contextSlice = orderedProducts.slice(0, 12);
+      for (const sp of contextSlice) {
+        const rawProd = findProductByIdOrSku(sp.id);
+        const vars = rawProd?.vars || [];
+        const skuPart = sp.sku ? ` | SKU: ${sp.sku}` : "";
+        const typesPreview = formatProductTypes(vars, 4, sp.brand, query);
+        relevantDocs.push(
+          `[KATALOG PRODUK] Motif: ${sp.motif}${skuPart} | Brand: ${sp.brand} | Jumlah tipe: ${sp.variantsCount || vars.length}${typesPreview ? ` | Contoh tipe: ${typesPreview}` : ""}`
+        );
+        if (!topPhoto && sp.cover) {
+          topPhoto = sp.cover;
+        }
+        addSource({
+          id: sp.motifId || sp.id,
+          title: sp.motif,
+          type: "product",
+        });
+      }
+
+      if (orderedProducts.length > contextSlice.length) {
+        relevantDocs.push(
+          `[INFO KATALOG] Total ditemukan ${orderedProducts.length} motif unik yang cocok untuk "${themeQuery}" (sudah bebas duplikasi). ${orderedProducts.length - contextSlice.length} motif unik lainnya dapat dilihat melalui navigasi halaman.`
+        );
+      }
     }
   }
 
-  // 3. Fallback / Augment with In-Memory Keyword Search
-  const matchingProducts = searchProducts(query, 4, targetBrand);
-  productMatches = matchingProducts.length;
-  for (const item of matchingProducts) {
-    const p = item.product;
-    const motif = productMotif(p.name);
-    const productKey = String(p.sku || motif).toLowerCase();
-    if (seenProductKeys.has(productKey)) continue;
-    seenProductKeys.add(productKey);
-    const brand = displayBrand(p.brand, p.name);
-    const skuPart = p.sku ? ` | SKU: ${cleanSku(p.sku)}` : "";
-    relevantDocs.push(
-      `[KATALOG PRODUK] Motif: ${motif}${skuPart} | Brand: ${brand} | Jumlah tipe: ${p.vars.length} | Contoh tipe: ${formatProductTypes(p.vars, 5, brand, query)}`
-    );
-    if (!topPhoto && p.cover) {
-      topPhoto = p.cover;
-    }
-    addSelectableProduct(p);
-    addSource({
-      id: p.id,
-      title: motif,
-      type: "product",
-      score: item.score,
-    });
-  }
-
-  // Custom design is a service, not a catalog motif. Add explicit context so
-  // the model does not pad the answer with unrelated listings.
+  // Custom design service context
   const asksCustom =
     /(custom|desain\s+sendiri|gambar\s+sendiri|request\s+desain|pesan\s+desain)/i.test(
       query
@@ -412,52 +1120,35 @@ export async function processRagQuery(
     );
   }
 
-  // If no specific documents found, provide general shop context
   if (relevantDocs.length === 0) {
     relevantDocs.push(
-      `Flazzstore menyediakan casing handphone custom berkualitas untuk iPhone, Samsung (Galaxy Z Flip, Z Fold, S Series), dan merek lainnya dengan lebih dari 1.100 desain motif unik (Japan Girl, Wood Art, Cute Bold Line, Joyful Doodle, dll). Pelanggan juga dapat memesan custom gambar/desain sendiri.`
+      `Flazzstore menyediakan ${totalUniqueMotifs} variasi motif unik dari ${kb.products.length} produk casing custom untuk iPhone, Samsung (Galaxy Z Flip, Z Fold, S Series, A Series), Google Pixel, dan Vivo. Pelanggan juga dapat meminta "tampilkan semua motif" untuk melihat seluruh daftar motif, atau memesan custom gambar sendiri.`
     );
   }
 
   // 4. Generate Answer using Cloudflare Workers AI (Llama 3.3)
   const systemPrompt = `Anda adalah Asisten Virtual Flazzstore (customer support RAG) untuk Telegram dan web.
-Jawab dalam Bahasa Indonesia yang ramah, singkat, dan rapi.
+Jawab dalam Bahasa Indonesia yang ramah, singkat, akurat, dan rapi.
 
-Gunakan HANYA informasi dari [KONTEKS]. Jangan mengarang stok, SKU, harga, atau tipe HP.
+Gunakan HANYA informasi dari [KONTEKS]. Jangan mengarang stok, SKU, harga, motif, atau tipe HP.
 
 Aturan format:
 1. Mulai dengan "Halo Kak!" lalu satu baris kosong. Untuk jawaban lanjutan, langsung jawab tanpa mengulang sapaan.
-2. Jika [KONTEKS] memuat [STOK GUDANG] untuk tipe iPhone yang ditanyakan, SELALU tulis bagian <b>Stok casing</b>. Maksimal 4 baris dengan format: "• <model> — <jumlah> unit (<status>)". Gunakan status singkat: Ready, Stok sedang, Stok rendah, Sangat terbatas, atau Habis.
-3. Jika ada produk, tulis bagian <b>Desain terkait</b>. Maksimal 3 produk. Gunakan nama motif singkat saja; JANGAN menyalin judul listing lengkap. Format:
+2. Jika [KONTEKS] memuat [STOK GUDANG] untuk tipe iPhone yang ditanyakan, SELALU tulis bagian <b>Stok casing</b>. Format: "• <model> — <jumlah> unit (<status>)". Gunakan status singkat: Ready, Stok sedang, Stok rendah, Sangat terbatas, atau Habis.
+3. Jika ada produk di [KONTEKS], tulis bagian <b>Desain terkait</b>. Tampilkan SEMUA motif unik yang ada di [KONTEKS] (jangan membatasi hanya 3 produk dan JANGAN pernah mengulang motif yang sama). Format:
    • <b>Motif</b> — <code>SKU</code>
-     <brand> · <jumlah> tipe (3 contoh tipe, lalu "+N tipe lain")
-   Gunakan angka "Jumlah tipe" dari konteks apa adanya; jangan menghitung sendiri dari contoh tipe.
-   Jika produk tidak punya SKU, tulis nama motif saja tanpa <code> dan tanpa kata "SKU".
-   Tampilkan hanya produk yang benar-benar relevan dengan pertanyaan.
-4. Sebutkan layanan custom gambar HANYA jika [LAYANAN] ada di konteks. Jangan menambahkannya pada jawaban katalog biasa.
-5. Jika tidak ada stok atau produk yang cocok, jelaskan layanan secara singkat dan minta tipe HP atau motif yang dicari.
-6. Akhiri dengan satu kalimat ajakan singkat, maksimal 12 kata, contoh: "Ada tipe atau motif lain yang ingin dicek?"
+     <brand> · <jumlah> tipe (contoh tipe)
+   Gunakan angka "Jumlah tipe" dari konteks apa adanya. Jika produk tidak punya SKU, tulis nama motif saja tanpa <code> dan tanpa kata "SKU".
+   Jika [INFO KATALOG] menyebutkan masih ada motif unik lain, informasikan jumlah total motif uniknya.
+4. Sebutkan layanan custom gambar HANYA jika [LAYANAN] ada di konteks.
+5. Jika tidak ada stok atau produk yang cocok, jelaskan secara singkat bahwa tersedia ${totalUniqueMotifs} motif unik di katalog dan sarankan mengetik "tampilkan semua motif" atau menyebut motif/tipe HP yang dicari.
+6. Akhiri dengan satu kalimat ajakan singkat, maksimal 14 kata.
 7. Jangan gunakan emoji. Jangan memakai tabel markdown. Jangan menyebut "[KONTEKS]" atau "dokumen".
-8. Jangan menambahkan paragraf basa-basi, ringkasan ulang, atau kalimat penutup kedua.
-
-Contoh format (jangan salin datanya):
-Halo Kak!
-
-<b>Stok casing</b>
-• iPhone 13 Mini — 27 unit (Stok sedang)
-• iPhone 13 — 32 unit (Ready)
-
-<b>Desain terkait</b>
-• Japan Girl — <code>IP-JPNGIRLART-0001</code>
-  iPhone · 31 tipe (17 Pro Max, 17 Pro, 17 Air, +28 tipe lain)
-
-Ada tipe atau motif lain yang ingin dicek?`;
+8. Jangan menambahkan paragraf basa-basi atau ringkasan ulang.`;
 
   const contextText = relevantDocs.join("\n\n");
   const userPrompt = `Pertanyaan Pelanggan: "${query}"\n\n[KONTEKS Flazzstore]:\n${contextText}\n\nTulis jawaban final sesuai aturan format di atas:`;
 
-  // Keep follow-up questions grounded: pass a short, sanitized conversation
-  // history, but never let it replace the retrieved context.
   const safeHistory = history
     .filter(
       (turn) =>
@@ -487,8 +1178,8 @@ Ada tipe atau motif lain yang ingin dicek?`;
           ...safeHistory,
           { role: "user", content: userPrompt },
         ],
-        max_tokens: 600,
-        temperature: 0.3,
+        max_tokens: 900,
+        temperature: 0.25,
       });
 
       answer = aiResponse.response || aiResponse.text || "";
@@ -498,17 +1189,23 @@ Ada tipe atau motif lain yang ingin dicek?`;
     }
   }
 
-  // Fallback answer generator if Workers AI is not available (e.g. offline dev test)
   if (!answer) {
-    answer = generateFallbackAnswer(query, matchedStocks, matchingProducts);
+    answer = generateFallbackAnswer(
+      query,
+      matchedStocks,
+      orderedProducts,
+      totalUniqueMotifs
+    );
   }
 
-  const stockItems = Object.values(stockMap);
+  const pageProducts = searchCatalog ? searchCatalog.items : orderedProducts;
+
   return {
     answer,
     topProductPhoto: topPhoto,
-    matchedProducts: selectableProducts,
+    matchedProducts: pageProducts,
     matchedStocks,
+    catalog: searchCatalog,
     sources,
     trace: {
       stockSource: stockDbReady ? "d1" : "snapshot",
@@ -517,39 +1214,11 @@ Ada tipe atau motif lain yang ingin dicek?`;
       vectorUsed,
       vectorMatches,
       productMatches,
+      uniqueMotifsTotal: totalUniqueMotifs,
       contextDocs: relevantDocs.length,
       generatedBy: aiGenerated ? "workers-ai" : "fallback",
     },
   };
-}
-
-/**
- * Extract a short motif name from the auto-generated catalog title, e.g.
- * "Hybrid Case Casing iPhone 17 ... XR SE Japan Girl" -> "Japan Girl".
- * Device names and model numbers are dropped; the remaining suffix is the motif.
- */
-const DEVICE_TOKENS = new Set([
-  "hybrid", "hybri", "case", "casing", "cover", "hardcase", "softcase",
-  "custom", "premium", "motif", "motifnya", "desain", "design", "gambar",
-  "request", "iphone", "samsung", "galaxy", "google", "pixel", "vivo",
-  "iqoo", "oppo", "xiaomi", "redmi", "realme", "infinix", "oneplus",
-  "nokia", "huawei", "note", "tab", "z", "flip", "fold", "ultra", "plus",
-  "fe", "edge", "pro", "max", "air", "mini", "duo", "xr", "se", "xl",
-  "xs", "x", "lite", "5g", "4g",
-]);
-
-export function productMotif(name: string): string {
-  const tokens = String(name || "").split(/\s+/).filter(Boolean);
-  const kept = tokens.filter((token) => {
-    const lower = token.toLowerCase();
-    if (DEVICE_TOKENS.has(lower)) return false;
-    if (/^\d{1,3}[a-z]?$/.test(lower)) return false;
-    if (/^[a-z]\d{1,3}[a-z]?$/.test(lower)) return false;
-    return true;
-  });
-  const motif = kept.slice(0, 6).join(" ").trim();
-  if (motif.length >= 2) return motif;
-  return tokens.slice(-4).join(" ").slice(0, 48) || String(name || "").slice(0, 48);
 }
 
 function formatProductTypes(
@@ -579,8 +1248,6 @@ function formatProductTypes(
   const unique = Array.from(new Set(cleaned));
   if (unique.length === 0) return "";
 
-  // Show the variants the customer actually asked about first, so a query for
-  // "Samsung S24" does not lead with S26/S25 just because of catalog order.
   const queryTokens = tokenize(query);
   const ranked = unique.map((value, index) => {
     const lower = value.toLowerCase();
@@ -601,37 +1268,6 @@ function formatProductTypes(
   return remaining > 0 ? `${shown}, +${remaining} tipe lain` : shown;
 }
 
-function cleanSku(sku: string): string {
-  return String(sku || "")
-    .replace(/\s*-\s*/g, "-")
-    .replace(/\s+/g, " ")
-    .trim();
-}
-
-function displayBrand(brand: string, name: string): string {
-  if (brand === "Universal/Lainnya" && /google\s+pixel/i.test(name)) {
-    return "Google Pixel";
-  }
-  return brand || "-";
-}
-
-function brandGroup(brand: string, name: string): string {
-  const label = displayBrand(brand, name).toLowerCase();
-  if (label.includes("iphone")) return "iphone";
-  if (label.includes("samsung")) return "samsung";
-  if (label.includes("pixel") || label.includes("google")) return "google";
-  if (label.includes("vivo")) return "vivo";
-  return "other";
-}
-
-function wantedBrand(query: string): string {
-  if (/\biphone\b/i.test(query)) return "iphone";
-  if (/\b(samsung|galaxy)\b|z\s*(flip|fold)/i.test(query)) return "samsung";
-  if (/\b(pixel|google)\b/i.test(query)) return "google";
-  if (/\b(vivo|iqoo)\b/i.test(query)) return "vivo";
-  return "";
-}
-
 export function stockLabel(total: number): string {
   if (total <= 0) return "Habis";
   if (total <= 5) return "Sangat terbatas";
@@ -641,34 +1277,13 @@ export function stockLabel(total: number): string {
 }
 
 /**
- * Vector documents store the full listing title in `text`. Rewrite it into the
- * same compact motif/SKU/types shape used by the prompt, so the model does not
- * copy the auto-generated title verbatim.
- */
-function cleanVectorText(text: string, query = ""): string {
-  const source = String(text || "").trim();
-  const match = source.match(
-    /^Produk Casing:\s*([\s\S]+?)\.\s*SKU:\s*([\s\S]+?)\.\s*Brand:\s*([\s\S]+?)\.\s*Tipe HP yang didukung:\s*([\s\S]+?)\.\s*Link Foto:/
-  );
-  if (!match) {
-    return source.length > 420 ? `${source.slice(0, 420)}…` : source;
-  }
-  const types = match[4].split(/\s*,\s*/).filter(Boolean);
-  const brand = displayBrand(match[3], match[1]);
-  const sku = cleanSku(match[2]);
-  const full = sku ? kb.products.find((p) => cleanSku(p.sku) === sku) : undefined;
-  const fullVars = full && full.vars.length > 0 ? full.vars : types;
-  const skuPart = sku && sku !== "SKU" ? ` | SKU: ${sku}` : "";
-  return `Motif: ${productMotif(match[1])}${skuPart} | Brand: ${brand} | Jumlah tipe: ${fullVars.length} | Contoh tipe: ${formatProductTypes(fullVars, 5, brand, query)}`;
-}
-
-/**
- * Smart heuristic response generator (guarantees instantaneous accurate response even without LLM)
+ * Smart deterministic fallback response generator (zero duplicates, full motif awareness).
  */
 function generateFallbackAnswer(
   query: string,
   matchedStocks: StockItem[],
-  matchedProducts: Array<{ product: ProductItem; score: number }>
+  matchedProducts: SelectableProduct[],
+  totalUniqueMotifs: number
 ): string {
   const lines: string[] = ["Halo Kak!", ""];
 
@@ -676,36 +1291,37 @@ function generateFallbackAnswer(
     lines.push("<b>Stok casing</b>");
     for (const s of matchedStocks) {
       lines.push(
-        `• ${s.model} — <b>${s.total_stock} unit</b> (${stockLabel(s.total_stock)})`
+        `• ${escapeHtmlBasic(s.model)} — <b>${s.total_stock} unit</b> (${stockLabel(s.total_stock)})`
       );
     }
     lines.push("");
   }
 
   if (matchedProducts.length > 0) {
-    lines.push("<b>Desain terkait</b>");
-    for (const item of matchedProducts.slice(0, 3)) {
-      const p = item.product;
-      const motif = productMotif(p.name);
-      const brand = displayBrand(p.brand, p.name);
-      const skuPart = p.sku ? ` — <code>${cleanSku(p.sku)}</code>` : "";
-      lines.push(`• <b>${motif}</b>${skuPart}`);
-      const types = formatProductTypes(p.vars, 3, brand, query);
-      const typeCount = p.vars.length ? ` · ${p.vars.length} tipe` : "";
-      if (types) {
-        lines.push(`  ${brand}${typeCount} (${types})`);
-      } else {
-        lines.push(`  ${brand}${typeCount}`);
-      }
+    const shown = matchedProducts.slice(0, 12);
+    lines.push(`<b>Desain terkait (${matchedProducts.length} motif unik)</b>`);
+    for (const sp of shown) {
+      const skuPart = sp.sku ? ` — <code>${escapeHtmlBasic(sp.sku)}</code>` : "";
+      lines.push(`• <b>${escapeHtmlBasic(sp.motif)}</b>${skuPart}`);
+      const rawProd = findProductByIdOrSku(sp.id);
+      const types = formatProductTypes(rawProd?.vars || [], 3, sp.brand, query);
+      const count = sp.variantsCount || rawProd?.vars.length || 0;
+      const typeCount = count ? ` · ${count} tipe` : "";
+      lines.push(`  ${escapeHtmlBasic(sp.brand)}${typeCount}${types ? ` (${escapeHtmlBasic(types)})` : ""}`);
+    }
+    if (matchedProducts.length > shown.length) {
+      lines.push(
+        `<i>+${matchedProducts.length - shown.length} motif unik lainnya tersedia pada navigasi halaman di bawah.</i>`
+      );
     }
     lines.push("");
   }
 
   if (matchedStocks.length === 0 && matchedProducts.length === 0) {
     lines.push(
-      "Flazzstore menyediakan casing custom untuk iPhone, Samsung Galaxy (Z Flip, Z Fold, S Series), Google Pixel, dan lainnya dengan 1.100+ desain motif. Bisa juga custom gambar sendiri.",
+      `Flazzstore menyediakan <b>${totalUniqueMotifs} variasi motif unik</b> (${kb.products.length} produk) untuk iPhone, Samsung Galaxy (Z Flip, Z Fold, S Series, A Series), Google Pixel, dan Vivo. Bisa juga custom gambar sendiri.`,
       "",
-      "Sebutkan tipe HP atau motif yang Kakak cari, nanti saya cek ketersediaannya."
+      `Ketik "tampilkan semua motif" untuk melihat seluruh daftar motif, atau sebutkan tipe HP/motif yang Kakak cari.`
     );
   } else {
     lines.push("Ada tipe atau motif lain yang ingin dicek?");
@@ -726,10 +1342,6 @@ function stockDocId(model: string): string {
   return `stock_${model.toLowerCase().replace(/[^a-z0-9]+/g, "_")}`;
 }
 
-/**
- * Build the stock overview + stock item documents. Pass `onlyModel` to update
- * the overview plus a single model after a dashboard stock movement.
- */
 export function buildStockDocuments(
   stockMap: StockMap = kb.stock,
   onlyModel?: string
@@ -772,10 +1384,6 @@ export function buildStockDocuments(
   return docs;
 }
 
-/**
- * Re-embed and upsert the stock overview and one (or all) stock item into
- * Cloudflare Vectorize so the RAG index stays in sync with the dashboard.
- */
 export async function syncStockVectors(
   env: Env,
   stockMap: StockMap,
@@ -811,25 +1419,35 @@ export async function syncStockVectors(
 }
 
 /**
- * Dynamically generate all 1,150 RAG chunk documents for Vectorize.
+ * Dynamically generate all RAG chunk documents for Vectorize — motif-first text
+ * and metadata in 100% parity with scripts/ingest.py.
  */
 export function getAllRagDocuments(stockMap: StockMap = kb.stock): VectorDoc[] {
   const docs: VectorDoc[] = buildStockDocuments(stockMap);
 
-  // Products
   for (const p of kb.products) {
-    const varsStr = p.vars.slice(0, 15).join(", ");
+    const motif = getProductMotif(p);
+    const motifId = getProductMotifId(p);
+    const brand = displayBrand(p.brand, p.name);
+    const sku = p.sku ? cleanSku(p.sku) : "";
+    const isCustom = isCustomServiceProduct(p);
+    const varsStr = (p.vars || []).join(", ") || "Hubungi admin untuk tipe lain";
+
     docs.push({
       id: `prod_${p.id}`,
       type: "product",
-      title: p.name,
-      text: `Produk Casing: ${p.name}. SKU: ${p.sku}. Brand: ${p.brand}. Tipe HP yang didukung: ${varsStr}. Link Foto: ${p.cover}`,
+      title: `${motif} (${brand})`,
+      text: `Motif Casing: ${motif}. ID Motif: ${motifId}. Brand: ${brand}. SKU: ${sku || "-"}. Judul Produk: ${p.name}. Tipe HP yang didukung (${(p.vars || []).length}): ${varsStr}.`,
       metadata: {
         type: "product",
         product_id: p.id,
-        sku: p.sku,
-        brand: p.brand,
+        motif,
+        motif_id: motifId,
+        is_custom_service: isCustom,
+        sku,
+        brand,
         cover_image: p.cover,
+        variations_count: (p.vars || []).length,
       },
     });
   }

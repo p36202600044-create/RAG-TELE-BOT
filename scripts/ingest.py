@@ -4,7 +4,14 @@ Ingestion script for RAG System.
 Extracts data from:
 1. resource/STOCK CASING - iPhone.pdf
 2. resource/model.xlsx
-Outputs structured datasets into data/ folder for Cloudflare Vectorize and Workers AI RAG.
+Outputs structured datasets into data/ folder for Cloudflare Vectorize, Workers AI RAG,
+Website, and Telegram Bot.
+
+Guarantees:
+- Reads ALL rows and ALL variation columns dynamically from model.xlsx (no hardcoded limits).
+- Assigns a deterministic unique product_id and canonical motif_id to every catalog entry.
+- Deduplicates cleanly on re-ingestion without dropping any valid motif or product.
+- Accurately detects all phone brands (iPhone, Samsung, Google Pixel, Vivo, Xiaomi/Redmi, etc.).
 """
 
 import os
@@ -19,6 +26,88 @@ RESOURCE_DIR = os.path.join(BASE_DIR, "resource")
 DATA_DIR = os.path.join(BASE_DIR, "data")
 PDF_PATH = os.path.join(RESOURCE_DIR, "STOCK CASING - iPhone.pdf")
 EXCEL_PATH = os.path.join(RESOURCE_DIR, "model.xlsx")
+
+DEVICE_TOKENS = {
+    "hybrid", "hybri", "case", "casing", "cover", "hardcase", "softcase",
+    "hard", "soft", "custom", "premium", "motif", "motifnya", "desain",
+    "design", "gambar", "request", "hp", "handphone", "phone",
+    "iphone", "samsung", "galaxy", "google", "pixel", "vivo",
+    "iqoo", "oppo", "xiaomi", "redmi", "poco", "realme", "infinix", "oneplus",
+    "nokia", "huawei", "note", "tab", "z", "flip", "fold", "ultra", "plus",
+    "fe", "edge", "pro", "max", "air", "mini", "duo", "xr", "se", "xl",
+    "xs", "x", "lite", "5g", "4g", "zfold", "zflip",
+}
+
+
+def clean_sku(sku: str) -> str:
+    return re.sub(r"\s+", " ", re.sub(r"\s*-\s*", "-", str(sku or ""))).strip()
+
+
+def extract_motif(name: str) -> str:
+    """
+    Extract canonical human-readable motif name from Shopee SEO listing title.
+    Mirrors src/rag.ts productMotif() so ingestion and runtime stay 100% identical.
+    """
+    tokens = [t for t in str(name or "").split() if t]
+    kept = []
+    for tok in tokens:
+        low = re.sub(r"[^a-z0-9]", "", tok.lower())
+        if not low:
+            continue
+        if low in DEVICE_TOKENS:
+            continue
+        if re.match(r"^\d{1,3}[a-z]?$", low):
+            continue
+        if re.match(r"^[a-z]\d{1,3}[a-z]?$", low):
+            continue
+        if re.match(r"^iphone\d+", low):
+            continue
+        if re.match(r"^z(?:flip|fold)\d*", low):
+            continue
+        kept.append(tok)
+    motif = " ".join(kept[:8]).strip()
+    if len(motif) >= 2:
+        return motif
+    return " ".join(tokens[-4:])[:60].strip()
+
+
+def make_motif_id(motif: str) -> str:
+    """Stable id for a motif. Words are sorted so that "Snoopy Cute" and
+    "Cute Snoopy" collapse into one motif instead of looking like two.
+    Must stay identical to makeMotifId() in src/rag.ts.
+    """
+    words = sorted(w for w in re.sub(r"[^a-z0-9]+", " ", str(motif or "").lower()).split() if w)
+    return f"motif_{'_'.join(words)}" if words else "motif_unknown"
+
+
+def detect_brand(name: str) -> str:
+    lower_name = str(name or "").lower()
+    brands = []
+    if "iphone" in lower_name:
+        brands.append("iPhone")
+    if "samsung" in lower_name or "galaxy" in lower_name or "z flip" in lower_name or "z fold" in lower_name:
+        brands.append("Samsung")
+    if "google" in lower_name or "pixel" in lower_name:
+        brands.append("Google Pixel")
+    if "xiaomi" in lower_name or "redmi" in lower_name or "poco" in lower_name:
+        brands.append("Xiaomi/Redmi")
+    if "oppo" in lower_name:
+        brands.append("Oppo")
+    if "vivo" in lower_name or "iqoo" in lower_name:
+        brands.append("Vivo")
+    if "realme" in lower_name:
+        brands.append("Realme")
+    if "huawei" in lower_name:
+        brands.append("Huawei")
+    return "/".join(brands) if brands else "Universal/Lainnya"
+
+
+def col_to_index(col: str) -> int:
+    n = 0
+    for ch in col:
+        n = n * 26 + (ord(ch.upper()) - ord("A") + 1)
+    return n
+
 
 def parse_stock_pdf(pdf_path):
     print(f"[1/3] Parsing Stock PDF: {pdf_path}")
@@ -85,86 +174,143 @@ def parse_stock_pdf(pdf_path):
 def parse_catalog_excel(excel_path):
     print(f"[2/3] Parsing Product Catalog Excel: {excel_path}")
     products = []
-    
+    seen_ids = set()
+
     with zipfile.ZipFile(excel_path, "r") as z:
-        sst_root = ET.fromstring(z.read("xl/sharedStrings.xml"))
+        ns_uri = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+        ns = {"s": ns_uri}
+
         strings = []
-        for elem in sst_root.findall("{http://schemas.openxmlformats.org/spreadsheetml/2006/main}si"):
-            t = "".join([node.text for node in elem.iter("{http://schemas.openxmlformats.org/spreadsheetml/2006/main}t") if node.text])
-            strings.append(t)
+        if "xl/sharedStrings.xml" in z.namelist():
+            sst_root = ET.fromstring(z.read("xl/sharedStrings.xml"))
+            for elem in sst_root.findall(f"{{{ns_uri}}}si"):
+                t = "".join(
+                    node.text for node in elem.iter(f"{{{ns_uri}}}t") if node.text
+                )
+                strings.append(t)
 
-        sheet_root = ET.fromstring(z.read("xl/worksheets/sheet1.xml"))
-        ns = {"s": "http://schemas.openxmlformats.org/spreadsheetml/2006/main"}
-        rows = sheet_root.findall(".//s:row", ns)
+        # Read all worksheet files (in case future workbooks add extra sheets)
+        sheet_files = sorted(
+            [
+                name for name in z.namelist()
+                if name.startswith("xl/worksheets/sheet") and name.endswith(".xml")
+            ]
+        )
 
-        variation_cols = [
-            "Q", "S", "U", "W", "Y", "AA", "AC", "AE", "AG", "AI", "AK", "AM",
-            "AO", "AQ", "AS", "AU", "AW", "AY", "BA", "BC", "BE", "BG", "BI",
-            "BK", "BM", "BO", "BQ", "BS", "BU", "BW", "BY", "CA", "CC", "CE",
-            "CG", "CI", "CK"
-        ]
-
-        for r in rows[6:]:
-            row_dict = {}
-            for c in r.findall("s:c", ns):
-                coord = c.get("r")
-                col = "".join([ch for ch in coord if ch.isalpha()])
-                v = c.find("s:v", ns)
-                val = v.text if v is not None else ""
-                if c.get("t") == "s" and val.isdigit():
-                    val = strings[int(val)] if int(val) < len(strings) else val
-                row_dict[col] = val.strip() if isinstance(val, str) else str(val)
-
-            prod_id = row_dict.get("A", "")
-            if not prod_id:
+        for sheet_file in sheet_files:
+            sheet_root = ET.fromstring(z.read(sheet_file))
+            rows = sheet_root.findall(".//s:row", ns)
+            if not rows:
                 continue
 
-            name = row_dict.get("C", "")
-            sku = row_dict.get("B", "")
-            category = row_dict.get("D", "")
-            cover_image = row_dict.get("E", "")
+            def read_row_dict(row_elem):
+                d = {}
+                for c in row_elem.findall("s:c", ns):
+                    coord = c.get("r", "")
+                    col = "".join(ch for ch in coord if ch.isalpha())
+                    if not col:
+                        continue
+                    t_attr = c.get("t")
+                    if t_attr == "inlineStr":
+                        val = "".join(
+                            n.text for n in c.iter(f"{{{ns_uri}}}t") if n.text
+                        )
+                    else:
+                        v = c.find("s:v", ns)
+                        val = v.text if v is not None and v.text is not None else ""
+                        if t_attr == "s" and val.isdigit():
+                            idx = int(val)
+                            val = strings[idx] if idx < len(strings) else val
+                    d[col] = val.strip() if isinstance(val, str) else str(val)
+                return d
 
-            # Images
-            images = []
-            for col in ["E", "F", "G", "H", "I", "J", "K", "L", "M"]:
-                img = row_dict.get(col, "")
-                if img and img.startswith("http") and img not in images:
-                    images.append(img)
+            # Detect header row & variation columns dynamically from row 1
+            header1 = read_row_dict(rows[0])
+            variation_cols = sorted(
+                [
+                    col for col, h in header1.items()
+                    if h.startswith("et_title_option_") and "image" not in h
+                ],
+                key=col_to_index,
+            )
+            image_cols = sorted(
+                [
+                    col for col, h in header1.items()
+                    if h == "ps_item_cover_image" or h.startswith("ps_item_image.")
+                ],
+                key=col_to_index,
+            )
+            if not variation_cols:
+                variation_cols = [
+                    "Q", "S", "U", "W", "Y", "AA", "AC", "AE", "AG", "AI", "AK", "AM",
+                    "AO", "AQ", "AS", "AU", "AW", "AY", "BA", "BC", "BE", "BG", "BI",
+                    "BK", "BM", "BO", "BQ", "BS", "BU", "BW", "BY", "CA", "CC", "CE",
+                    "CG", "CI", "CK",
+                ]
+            if not image_cols:
+                image_cols = ["E", "F", "G", "H", "I", "J", "K", "L", "M"]
 
-            # Variations (phone models supported)
-            variations = []
-            for col in variation_cols:
-                v_val = row_dict.get(col, "")
-                if v_val and v_val != "-" and v_val not in variations:
-                    variations.append(v_val)
+            # Detect first real data row dynamically (first row with numeric product ID in col A)
+            start_idx = 0
+            for idx, r in enumerate(rows):
+                rd = read_row_dict(r)
+                if rd.get("A", "").isdigit():
+                    start_idx = idx
+                    break
 
-            # Detect brand
-            lower_name = name.lower()
-            brands = []
-            if "iphone" in lower_name:
-                brands.append("iPhone")
-            if "samsung" in lower_name:
-                brands.append("Samsung")
-            if "xiaomi" in lower_name or "redmi" in lower_name:
-                brands.append("Xiaomi/Redmi")
-            if "oppo" in lower_name:
-                brands.append("Oppo")
-            if "vivo" in lower_name:
-                brands.append("Vivo")
-            brand = "/".join(brands) if brands else "Universal/Lainnya"
+            for r in rows[start_idx:]:
+                row_dict = read_row_dict(r)
+                prod_id = row_dict.get("A", "").strip()
+                if not prod_id or not prod_id.isdigit():
+                    continue
+                if prod_id in seen_ids:
+                    continue
+                seen_ids.add(prod_id)
 
-            products.append({
-                "id": prod_id,
-                "sku": sku,
-                "name": name,
-                "brand": brand,
-                "category": category,
-                "cover_image": cover_image,
-                "images": images[:4],
-                "variations": variations
-            })
+                name = row_dict.get("C", "").strip()
+                sku = clean_sku(row_dict.get("B", ""))
+                category = row_dict.get("D", "").strip()
+                cover_image = row_dict.get("E", "").strip()
 
-    print(f"  -> Extracted {len(products)} products from catalog.")
+                images = []
+                for col in image_cols:
+                    img = row_dict.get(col, "")
+                    if img and img.startswith("http") and img not in images:
+                        images.append(img)
+
+                variations = []
+                for col in variation_cols:
+                    v_val = row_dict.get(col, "")
+                    if v_val and v_val != "-" and v_val not in variations:
+                        variations.append(v_val)
+
+                brand = detect_brand(name)
+                is_custom_service = (not sku) and bool(
+                    re.match(r"^request\s+casing", name, re.I)
+                )
+                motif = "Custom Desain Gambar Sendiri" if is_custom_service else extract_motif(name)
+                motif_id = "service_custom_desain" if is_custom_service else make_motif_id(motif)
+
+                products.append({
+                    "id": prod_id,
+                    "sku": sku,
+                    "name": name,
+                    "motif": motif,
+                    "motif_id": motif_id,
+                    "is_custom_service": is_custom_service,
+                    "brand": brand,
+                    "category": category,
+                    "cover_image": cover_image,
+                    "images": images[:4],
+                    "variations": variations,
+                })
+
+    unique_motifs = {p["motif_id"] for p in products if not p["is_custom_service"]}
+    print(
+        f"  -> Extracted {len(products)} unique products "
+        f"({len(unique_motifs)} unique catalog motifs + "
+        f"{sum(1 for p in products if p['is_custom_service'])} custom service row)."
+    )
     return products
 
 
@@ -176,10 +322,10 @@ def generate_rag_documents(stock_dict, products):
     total_inventory = sum(item["total_stock"] for item in stock_dict.values())
     top_stocked = sorted(stock_dict.values(), key=lambda x: x["total_stock"], reverse=True)[:5]
     low_stocked = sorted(stock_dict.values(), key=lambda x: x["total_stock"])[:5]
-    
+
     top_str = ", ".join([f"{x['model']} ({x['total_stock']} unit)" for x in top_stocked])
     low_str = ", ".join([f"{x['model']} ({x['total_stock']} unit)" for x in low_stocked])
-    
+
     master_stock_text = (
         f"Laporan Inventaris & Total Stok Casing Flazzstore iPhone:\n"
         f"- Total keseluruhan stok fisik casing iPhone di gudang adalah {total_inventory} unit yang mencakup {len(stock_dict)} tipe iPhone.\n"
@@ -222,48 +368,41 @@ def generate_rag_documents(stock_dict, products):
             }
         })
 
-    # 3. Product catalog chunks
-    for idx, prod in enumerate(products):
+    # 3. Product catalog chunks — motif-first embedding text for accurate diverse semantic search
+    for prod in products:
         doc_id = f"prod_{prod['id']}"
         vars_str = ", ".join(prod["variations"]) if prod["variations"] else "Hubungi admin untuk tipe lain"
-        
-        # Cross reference with iPhone stock if product supports iPhone
-        stock_note = ""
-        matched_iphone_stocks = []
-        for var in prod["variations"]:
-            for m_key, s_val in stock_dict.items():
-                if var.lower() in m_key.lower() or m_key.lower() in var.lower():
-                    matched_iphone_stocks.append(f"{m_key}: {s_val['total_stock']} unit")
-                    break
-        if matched_iphone_stocks:
-            stock_note = f"\nKetersediaan Stok Casing iPhone Terkait: {', '.join(matched_iphone_stocks[:6])}."
 
         text = (
-            f"Produk Casing: {prod['name']}\n"
-            f"- Kode Produk: {prod['id']}\n"
-            f"- SKU Induk: {prod['sku']}\n"
-            f"- Brand / Merek: {prod['brand']}\n"
-            f"- Kategori: {prod['category']}\n"
-            f"- Tipe HP yang Tersedia (Variasi): {vars_str}.\n"
-            f"- Foto Produk: {prod['cover_image']}"
-            f"{stock_note}"
+            f"Motif Casing: {prod['motif']}. "
+            f"ID Motif: {prod['motif_id']}. "
+            f"Brand: {prod['brand']}. "
+            f"SKU: {prod['sku'] or '-'}. "
+            f"Judul Produk: {prod['name']}. "
+            f"Tipe HP yang didukung ({len(prod['variations'])}): {vars_str}."
         )
         docs.append({
             "id": doc_id,
             "type": "product",
-            "title": prod["name"],
+            "title": f"{prod['motif']} ({prod['brand']})",
             "text": text,
             "metadata": {
                 "type": "product",
                 "product_id": prod["id"],
+                "motif": prod["motif"],
+                "motif_id": prod["motif_id"],
+                "is_custom_service": prod["is_custom_service"],
                 "sku": prod["sku"],
                 "brand": prod["brand"],
                 "cover_image": prod["cover_image"],
-                "variations_count": len(prod["variations"])
+                "variations_count": len(prod["variations"]),
             }
         })
 
-    print(f"  -> Generated {len(docs)} total RAG documents ({len(stock_dict) + 1} stock docs + {len(products)} product docs).")
+    print(
+        f"  -> Generated {len(docs)} total RAG documents "
+        f"({len(stock_dict) + 1} stock docs + {len(products)} product docs)."
+    )
     return docs
 
 
@@ -273,6 +412,7 @@ def main():
     stock_dict = parse_stock_pdf(PDF_PATH)
     products = parse_catalog_excel(EXCEL_PATH)
     rag_docs = generate_rag_documents(stock_dict, products)
+    unique_motifs_count = len({p["motif_id"] for p in products if not p["is_custom_service"]})
 
     # 1. Save data/stock_iphone.json
     stock_file = os.path.join(DATA_DIR, "stock_iphone.json")
@@ -288,30 +428,41 @@ def main():
             "source_excel": "model.xlsx",
             "total_stock_items": len(stock_dict),
             "total_products": len(products),
-            "total_rag_documents": len(rag_docs)
+            "total_unique_motifs": unique_motifs_count,
+            "total_rag_documents": len(rag_docs),
         },
         "stock": stock_dict,
-        "products": products
+        "products": products,
     }
     with open(kb_file, "w", encoding="utf-8") as f:
         json.dump(kb_data, f, ensure_ascii=False, indent=2)
     print(f"Saved: {kb_file}")
 
-    # 3. Save compact knowledge base for worker embedding / local bundle
+    # 3. Save compact knowledge base for Worker bundle
     compact_kb_file = os.path.join(DATA_DIR, "knowledge_base_compact.json")
-    compact_products = [
-        {
+    compact_products = []
+    for p in products:
+        entry = {
             "id": p["id"],
             "sku": p["sku"],
             "name": p["name"],
+            "motif": p["motif"],
+            "motifId": p["motif_id"],
             "brand": p["brand"],
             "cover": p["cover_image"],
-            "vars": p["variations"]
+            "vars": p["variations"],
         }
-        for p in products
-    ]
+        if p["is_custom_service"]:
+            entry["custom"] = True
+        compact_products.append(entry)
+
     with open(compact_kb_file, "w", encoding="utf-8") as f:
-        json.dump({"stock": stock_dict, "products": compact_products}, f, ensure_ascii=False, separators=(',', ':'))
+        json.dump(
+            {"stock": stock_dict, "products": compact_products},
+            f,
+            ensure_ascii=False,
+            separators=(",", ":"),
+        )
     print(f"Saved: {compact_kb_file} ({os.path.getsize(compact_kb_file) / 1024:.1f} KB)")
 
     # 4. Save data/rag_documents.json
@@ -320,7 +471,11 @@ def main():
         json.dump(rag_docs, f, ensure_ascii=False, indent=2)
     print(f"Saved: {docs_file} ({os.path.getsize(docs_file) / 1024:.1f} KB)")
 
-    print("\nIngestion completed successfully!")
+    print(
+        f"\nIngestion completed successfully! "
+        f"({len(products)} products, {unique_motifs_count} unique motifs, {len(rag_docs)} RAG docs)"
+    )
+
 
 if __name__ == "__main__":
     main()

@@ -121,9 +121,9 @@ async function main() {
         },
       }));
 
-      // 3. Upsert to Vectorize index
+      // 3. Upsert to Vectorize index (idempotent — avoids duplicates on re-ingestion)
       const ndjson = vectorizePayload.map((v) => JSON.stringify(v)).join("\n");
-      const vecUrl = `https://api.cloudflare.com/client/v4/accounts/${accountId}/vectorize/v2/indexes/${indexName}/insert`;
+      const vecUrl = `https://api.cloudflare.com/client/v4/accounts/${accountId}/vectorize/v2/indexes/${indexName}/upsert`;
       const upsertRes = await fetch(vecUrl, {
         method: "POST",
         headers: {

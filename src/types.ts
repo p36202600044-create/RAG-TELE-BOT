@@ -48,6 +48,22 @@ export interface TelegramChat {
   last_name?: string;
 }
 
+export interface TelegramPhotoSize {
+  file_id: string;
+  file_unique_id: string;
+  width: number;
+  height: number;
+  file_size?: number;
+}
+
+export interface TelegramDocument {
+  file_id: string;
+  file_unique_id: string;
+  file_name?: string;
+  mime_type?: string;
+  file_size?: number;
+}
+
 export interface TelegramMessage {
   message_id: number;
   from?: TelegramUser;
@@ -55,6 +71,10 @@ export interface TelegramMessage {
   date: number;
   text?: string;
   caption?: string;
+  /** Sizes of an uploaded photo, smallest first. Used for custom casing artwork. */
+  photo?: TelegramPhotoSize[];
+  /** Image sent as a file instead of a photo. */
+  document?: TelegramDocument;
   reply_to_message?: TelegramMessage;
 }
 
@@ -109,6 +129,9 @@ export interface ProductItem {
   id: string;
   sku: string;
   name: string;
+  motif?: string;
+  motifId?: string;
+  custom?: boolean;
   brand: string;
   cover: string;
   vars: string[];
@@ -129,18 +152,36 @@ export interface RagTrace {
   vectorUsed: boolean;
   vectorMatches: number;
   productMatches: number;
+  uniqueMotifsTotal?: number;
   contextDocs: number;
-  generatedBy: "workers-ai" | "fallback";
+  generatedBy: "workers-ai" | "fallback" | "catalog";
 }
 
 export interface SelectableProduct {
   id: string;
   sku: string;
   motif: string;
+  motifId?: string;
   name: string;
   brand: string;
+  brands?: string[];
+  skus?: string[];
+  listingsCount?: number;
+  variantsCount?: number;
   cover?: string;
   compatibleStockModels: string[];
+}
+
+export interface CatalogPageResult {
+  mode: "all" | "search";
+  brand: string;
+  query: string;
+  page: number;
+  pageSize: number;
+  totalPages: number;
+  totalMotifs: number;
+  totalListings: number;
+  items: SelectableProduct[];
 }
 
 export interface ProductOrder {
@@ -158,6 +199,10 @@ export interface ProductOrder {
   customer_name: string;
   contact: string;
   address: string;
+  /** Set when the customer supplied their own artwork (custom casing). */
+  design_id: string;
+  /** What the customer wants done with that artwork. */
+  design_brief: string;
   status: "pending" | "confirmed" | "cancelled";
   previous_stock: number | null;
   new_stock: number | null;
@@ -165,11 +210,27 @@ export interface ProductOrder {
   confirmed_at: string | null;
 }
 
+/** Customer-supplied artwork for a custom casing order. */
+export interface CustomDesign {
+  id: string;
+  order_id: string;
+  source: "web" | "telegram";
+  file_name: string;
+  mime_type: string;
+  byte_size: number;
+  /** Web uploads: inline data URL. Empty for Telegram uploads. */
+  data_url: string;
+  /** Telegram uploads: file_id to fetch the photo from Telegram. */
+  telegram_file_id: string;
+  created_at: string;
+}
+
 export interface RagResponse {
   answer: string;
   topProductPhoto?: string;
   matchedProducts?: SelectableProduct[];
   matchedStocks?: StockItem[];
+  catalog?: CatalogPageResult;
   sources: Array<{
     id: string;
     title: string;

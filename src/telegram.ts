@@ -4,6 +4,43 @@
 
 import { TelegramInlineKeyboardMarkup } from "./types";
 
+/**
+ * Split a long HTML message into Telegram-safe chunks (<= maxLen chars) along
+ * newline boundaries so no motif/product data is ever truncated or dropped.
+ */
+export function splitTelegramMessage(text: string, maxLen: number = 3850): string[] {
+  const source = String(text || "");
+  if (source.length <= maxLen) return [source];
+
+  const lines = source.split("\n");
+  const chunks: string[] = [];
+  let current = "";
+
+  for (const line of lines) {
+    if (line.length > maxLen) {
+      if (current) {
+        chunks.push(current);
+        current = "";
+      }
+      for (let i = 0; i < line.length; i += maxLen) {
+        chunks.push(line.slice(i, i + maxLen));
+      }
+      continue;
+    }
+
+    const candidate = current ? `${current}\n${line}` : line;
+    if (candidate.length > maxLen) {
+      if (current) chunks.push(current);
+      current = line;
+    } else {
+      current = candidate;
+    }
+  }
+
+  if (current) chunks.push(current);
+  return chunks.length > 0 ? chunks : [""];
+}
+
 export class TelegramBot {
   private token: string;
   private baseUrl: string;
@@ -62,6 +99,34 @@ export class TelegramBot {
       console.error("Telegram network error:", err);
       return null;
     }
+  }
+
+  /**
+   * Send arbitrarily long HTML text across multiple sequential Telegram messages
+   * without dropping content. Inline keyboard markup is attached to the final chunk.
+   */
+  async sendLongMessage(
+    chatId: number | string,
+    text: string,
+    options: {
+      parse_mode?: "HTML" | "Markdown" | "MarkdownV2";
+      reply_to_message_id?: number;
+      disable_web_page_preview?: boolean;
+      reply_markup?: TelegramInlineKeyboardMarkup;
+    } = {}
+  ): Promise<any[]> {
+    const chunks = splitTelegramMessage(text, 3850);
+    const results: any[] = [];
+    for (let i = 0; i < chunks.length; i++) {
+      const isLast = i === chunks.length - 1;
+      const res = await this.sendMessage(chatId, chunks[i], {
+        ...options,
+        reply_to_message_id: i === 0 ? options.reply_to_message_id : undefined,
+        reply_markup: isLast ? options.reply_markup : undefined,
+      });
+      results.push(res);
+    }
+    return results;
   }
 
   /**
@@ -273,6 +338,23 @@ export class TelegramBot {
       body: JSON.stringify(payload),
     });
     return res.json();
+  }
+
+  /**
+   * Resolve a file_id into a downloadable URL. Telegram file paths expire after
+   * about an hour, so this is called per request instead of being stored.
+   */
+  async getFileUrl(fileId: string): Promise<string | null> {
+    try {
+      const res = await fetch(`${this.baseUrl}/getFile?file_id=${encodeURIComponent(fileId)}`);
+      const data: any = await res.json();
+      const path = data?.ok ? data.result?.file_path : "";
+      if (!path) return null;
+      return `https://api.telegram.org/file/bot${this.token}/${path}`;
+    } catch (err) {
+      console.error("Telegram getFile error:", err);
+      return null;
+    }
   }
 
   /**

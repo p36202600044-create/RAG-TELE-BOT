@@ -25,6 +25,12 @@ import {
   findProductByIdOrSku,
   searchProducts,
   productMotif,
+  listCatalogMotifsPage,
+  getAllCatalogMotifs,
+  getTotalUniqueMotifCount,
+  formatCatalogPageAnswer,
+  normalizeBrandFilter,
+  extractMotifTokens,
 } from "./rag";
 import {
   welcomeMessage,
@@ -37,12 +43,17 @@ import {
   stockUpdatedMessage,
   stockQuickKeyboard,
   ragReplyKeyboard,
+  catalogPaginationKeyboard,
+  buildAllMotifChunks,
   orderModelPickerMessage,
   orderModelPickerKeyboard,
   orderConfirmationMessage,
   orderConfirmationKeyboard,
   orderConfirmedReceiptMessage,
   orderCancelledMessage,
+  customAskDesignMessage,
+  customDesignSavedMessage,
+  customDesignNoOrderMessage,
   webOrderAdminMessage,
   webOrderAdminKeyboard,
   lowStockAlertMessage,
@@ -65,6 +76,13 @@ import {
   resolveStockModel,
   summariseStock,
   updatePendingOrder,
+  saveCustomDesign,
+  getCustomDesign,
+  findCustomOrderAwaitingDesign,
+  attachDesignToOrder,
+  CUSTOM_MOTIF_LABEL,
+  MAX_DESIGN_BYTES,
+  ALLOWED_DESIGN_MIME,
 } from "./stock";
 import indexHtml from "../web/index.html";
 import monitorHtml from "../web/monitor.html";
@@ -468,19 +486,16 @@ export default {
               channel: "telegram",
               chatId: String(chatId),
               actor,
-              productMotif: "Casing Custom / Polos",
+              productMotif: CUSTOM_MOTIF_LABEL,
               model,
               quantity: 1,
             });
-            await bot.answerCallbackQuery(cq.id, `Menyiapkan konfirmasi ${model}`);
-            await bot.sendMessage(
-              chatId,
-              orderConfirmationMessage(order, stockMap[model]),
-              {
-                parse_mode: "HTML",
-                reply_markup: orderConfirmationKeyboard(order),
-              }
-            );
+            await bot.answerCallbackQuery(cq.id, `Casing custom untuk ${model}`);
+            // The artwork must arrive before confirmation, so ask for the photo
+            // first; the pending order row (empty design_id) is the flow state.
+            await bot.sendMessage(chatId, customAskDesignMessage(order), {
+              parse_mode: "HTML",
+            });
             return new Response("OK");
           }
 
@@ -595,6 +610,86 @@ export default {
             return new Response("OK");
           }
 
+          // Paginate motif catalog: mf:<brand>:<page>:<qTok>
+          if (data.startsWith("mf:")) {
+            const parts = data.split(":");
+            const rawBrand = parts[1] || "all";
+            const page = Math.max(1, parseInt(parts[2] || "1", 10) || 1);
+            const qTok = parts.slice(3).join(":").trim();
+            const brand = normalizeBrandFilter(rawBrand);
+            const stockMap = await getStockMap(env);
+            const catalog = listCatalogMotifsPage({
+              brand,
+              query: qTok,
+              page,
+              pageSize: 25,
+              stockMap,
+              mode: qTok ? "search" : "all",
+            });
+            await bot.answerCallbackQuery(
+              cq.id,
+              `Halaman ${catalog.page}/${catalog.totalPages} (${catalog.totalMotifs} motif)`
+            );
+            await editOrReplyMessage(
+              bot,
+              chatId,
+              cq.message,
+              formatCatalogPageAnswer(catalog, [], { isTelegram: true }),
+              catalogPaginationKeyboard(catalog)
+            );
+            return new Response("OK");
+          }
+
+          // Multi-message full motif delivery: mfa:<brand>:<startChunk>:<qTok>
+          if (data.startsWith("mfa:")) {
+            const parts = data.split(":");
+            const rawBrand = parts[1] || "all";
+            const startChunk = Math.max(0, parseInt(parts[2] || "0", 10) || 0);
+            const qTok = parts.slice(3).join(":").trim();
+            const brand = normalizeBrandFilter(rawBrand);
+            const stockMap = await getStockMap(env);
+            const allMotifs = getAllCatalogMotifs({ brand, query: qTok, stockMap });
+            const chunks = buildAllMotifChunks(allMotifs, brand, qTok, 3750);
+
+            if (startChunk >= chunks.length) {
+              await bot.answerCallbackQuery(cq.id, "Seluruh motif sudah dikirim.");
+              return new Response("OK");
+            }
+
+            // Send up to 10 sequential messages per click to stay well inside
+            // Worker subrequest & Telegram rate limits, with a continue button if more remain.
+            const MAX_MSGS_PER_BATCH = 10;
+            const endChunk = Math.min(chunks.length, startChunk + MAX_MSGS_PER_BATCH);
+            await bot.answerCallbackQuery(
+              cq.id,
+              `Mengirim bagian ${startChunk + 1}-${endChunk} dari ${chunks.length}...`
+            );
+
+            for (let i = startChunk; i < endChunk; i++) {
+              const isBatchEnd = i === endChunk - 1;
+              const hasMore = endChunk < chunks.length;
+              const nextMarkup =
+                isBatchEnd && hasMore
+                  ? {
+                      inline_keyboard: [
+                        [
+                          {
+                            text: `Lanjut Kirim Bagian ${endChunk + 1}-${chunks.length}`,
+                            callback_data: `mfa:${rawBrand}:${endChunk}:${qTok}`.slice(0, 64),
+                          },
+                        ],
+                      ],
+                    }
+                  : undefined;
+
+              await bot.sendMessage(chatId, chunks[i], {
+                parse_mode: "HTML",
+                reply_markup: nextMarkup,
+              });
+            }
+            return new Response("OK");
+          }
+
           // Cancel order: no:<orderId>
           if (data.startsWith("no:")) {
             const orderId = data.slice(3);
@@ -625,6 +720,64 @@ export default {
 
         // 2b. Handle Text Messages & Slash Commands
         const message = update.message || update.edited_message;
+
+        // 2b-0. Custom casing artwork. A photo (or an image sent as a file)
+        // attaches itself to the pending custom order of this chat, because a
+        // Worker cannot hold session state between updates.
+        if (message && (message.photo?.length || message.document)) {
+          const chatId = message.chat.id;
+          const docMime = String(message.document?.mime_type || "").toLowerCase();
+          const isImageDoc = message.document && ALLOWED_DESIGN_MIME.includes(docMime);
+          if (message.photo?.length || isImageDoc) {
+            const order = await findCustomOrderAwaitingDesign(env, chatId);
+            if (!order) {
+              await bot.sendMessage(chatId, customDesignNoOrderMessage(), { parse_mode: "HTML" });
+              return new Response("OK");
+            }
+
+            // Telegram photos arrive smallest-first; the last entry is the
+            // highest resolution, which is what the printer needs.
+            const largest = message.photo?.length
+              ? message.photo[message.photo.length - 1]
+              : null;
+            const design = await saveCustomDesign(env, {
+              source: "telegram",
+              fileName: message.document?.file_name || "desain-telegram.jpg",
+              mimeType: isImageDoc ? docMime : "image/jpeg",
+              byteSize: largest?.file_size || message.document?.file_size || 0,
+              telegramFileId: largest?.file_id || message.document!.file_id,
+            });
+
+            const caption = String(message.caption || "").trim().slice(0, 500);
+            const withBrief =
+              caption.length >= 5
+                ? (await updatePendingOrder(env, order.id, { designBrief: caption })) || order
+                : order;
+            const attached = (await attachDesignToOrder(env, withBrief.id, design.id)) || {
+              ...withBrief,
+              design_id: design.id,
+            };
+
+            const stockMap = await getStockMap(env);
+            await bot.sendMessage(chatId, customDesignSavedMessage(attached), {
+              parse_mode: "HTML",
+            });
+            if (attached.model && stockMap[attached.model]) {
+              await bot.sendMessage(
+                chatId,
+                orderConfirmationMessage(attached, stockMap[attached.model]),
+                { parse_mode: "HTML", reply_markup: orderConfirmationKeyboard(attached) }
+              );
+            } else {
+              const models = getOrderSelectableModels(attached, stockMap);
+              await bot.sendMessage(chatId, orderModelPickerMessage(attached, models.length), {
+                parse_mode: "HTML",
+                reply_markup: orderModelPickerKeyboard(attached, models, stockMap, 0),
+              });
+            }
+            return new Response("OK");
+          }
+        }
 
         if (message && message.text) {
           const chatId = message.chat.id;
@@ -833,6 +986,32 @@ export default {
             return new Response("OK");
           }
 
+          // Custom casing order: /custom [tipe HP] [jumlah]
+          if (command === "/custom") {
+            const stockMap = await getStockMap(env);
+            const qtyMatch = commandArgs.match(/(?:^|\s)(\d{1,3})\s*$/);
+            const customQty = qtyMatch ? Math.max(1, Math.min(999, parseInt(qtyMatch[1], 10))) : 1;
+            const modelText = qtyMatch
+              ? commandArgs.slice(0, qtyMatch.index!).trim()
+              : commandArgs.trim();
+            let customModel = "";
+            if (modelText) {
+              const r = resolveStockModel(modelText, stockMap);
+              if (r.kind === "exact") customModel = r.model;
+            }
+
+            const order = await createPendingOrder(env, {
+              channel: "telegram",
+              chatId: String(chatId),
+              actor,
+              productMotif: CUSTOM_MOTIF_LABEL,
+              model: customModel,
+              quantity: customQty,
+            });
+            await bot.sendMessage(chatId, customAskDesignMessage(order), { parse_mode: "HTML" });
+            return new Response("OK");
+          }
+
           // Product selection command: /pilih <sku/motif> | <tipe HP> | [qty]
           if (command === "/pilih" || command === "/pesan" || command === "/order") {
             if (!commandArgs) {
@@ -842,7 +1021,7 @@ export default {
                   `Ketik nama motif/SKU beserta tipe HP:\n` +
                   `<code>/pilih IP-JPNGIRLART-0001 | iPhone 16 | 1</code>\n` +
                   `<code>/pilih Japan Girl | iPhone 15 Pro</code>\n` +
-                  `<code>/pilih Custom | iPhone 14 Pro | 2</code>\n\n` +
+                  `Mau pakai gambar sendiri? Pakai <code>/custom iPhone 14 Pro 2</code>\n\n` +
                   `Atau cari motif lewat chat biasa, lalu tekan tombol <b>Pilih</b> di bawah balasan bot.`,
                 { parse_mode: "HTML" }
               );
@@ -875,18 +1054,29 @@ export default {
               if (r.kind === "exact") resolvedModel = r.model;
             }
 
+            const isCustomReq = /\b(custom|polos|desain\s+sendiri)\b/i.test(productPart);
             const directProduct = findProductByIdOrSku(productPart);
+            // Only search when the user actually named a motif. Without this
+            // guard "/pilih iPhone 16" scored on the device words alone and
+            // silently picked an unrelated motif for the customer.
+            const hasMotifWords = extractMotifTokens(productPart).length > 0;
             const searchedProducts = directProduct
               ? [{ product: directProduct, score: 100 }]
-              : searchProducts(productPart, 1);
+              : hasMotifWords && !isCustomReq
+              ? searchProducts(productPart, 1)
+              : [];
             const picked = searchedProducts[0]?.product || null;
 
-            const isCustomReq = /\b(custom|polos|desain\s+sendiri)\b/i.test(productPart);
             if (!picked && !isCustomReq) {
               await bot.sendMessage(
                 chatId,
-                `Produk <b>${escapeHtml(productPart)}</b> tidak ditemukan di katalog.\n` +
-                  `Coba cari dulu lewat chat biasa (misal: "casing motif Japan Girl"), lalu tekan tombol <b>Pilih</b>.`,
+                (hasMotifWords
+                  ? `Produk <b>${escapeHtml(productPart)}</b> tidak ditemukan di katalog.\n`
+                  : `Kakak belum menyebut motifnya, jadi saya tidak mau salah pilih.\n`) +
+                  `Sebutkan motif atau SKU-nya, misal:\n` +
+                  `<code>/pilih Japan Girl | ${escapeHtml(resolvedModel || modelPart || "iPhone 16")}</code>\n` +
+                  `<code>/custom ${escapeHtml(resolvedModel || modelPart || "iPhone 16")}</code> — kirim gambar sendiri\n\n` +
+                  `Atau ketik /motif untuk melihat seluruh pilihan motif, lalu tekan tombol <b>Pilih</b>.`,
                 { parse_mode: "HTML" }
               );
               return new Response("OK");
@@ -898,11 +1088,18 @@ export default {
               actor,
               productId: picked?.id || "",
               productSku: picked?.sku || "",
-              productMotif: picked ? productMotif(picked.name) : "Casing Custom / Polos",
+              productMotif: picked ? productMotif(picked.name) : CUSTOM_MOTIF_LABEL,
               productCover: picked?.cover || "",
               model: resolvedModel,
               quantity: qty,
             });
+
+            // Custom casing has no catalog motif, so the artwork has to come
+            // first: ask for the photo instead of jumping to confirmation.
+            if (!picked) {
+              await bot.sendMessage(chatId, customAskDesignMessage(order), { parse_mode: "HTML" });
+              return new Response("OK");
+            }
 
             if (order.model && stockMap[order.model]) {
               await bot.sendMessage(
@@ -995,6 +1192,33 @@ export default {
             return new Response("OK");
           }
 
+          if (command === "/motif" || command === "/katalog" || command === "/motifs") {
+            const stockMap = await getStockMap(env);
+            const brand = normalizeBrandFilter(commandArgs);
+            const remainingQuery = brand
+              ? extractMotifTokens(commandArgs).join(" ")
+              : commandArgs === "semua" || commandArgs === "all"
+              ? ""
+              : extractMotifTokens(commandArgs).join(" ");
+            const catalog = listCatalogMotifsPage({
+              brand,
+              query: remainingQuery,
+              page: 1,
+              pageSize: 25,
+              stockMap,
+              mode: remainingQuery ? "search" : "all",
+            });
+            await bot.sendLongMessage(
+              chatId,
+              formatCatalogPageAnswer(catalog, [], { isTelegram: true }),
+              {
+                parse_mode: "HTML",
+                reply_markup: catalogPaginationKeyboard(catalog),
+              }
+            );
+            return new Response("OK");
+          }
+
           if ((command === "/stok" || command === "/stock") && commandArgs) {
             const stockMap = await getStockMap(env);
             const resolved = resolveStockModel(commandArgs, stockMap);
@@ -1019,15 +1243,19 @@ export default {
           // Send typing indicator
           ctx.waitUntil(bot.sendChatAction(chatId, "typing"));
 
-          // Process RAG Query
-          const ragResult = await processRagQuery(query, env);
+          // Process RAG Query (unified engine shared with Website)
+          const ragResult = await processRagQuery(query, env, [], {
+            isTelegram: true,
+            catalogPageSize: 25,
+          });
           const replyMarkup = ragReplyKeyboard(
             ragResult.matchedProducts,
-            ragResult.matchedStocks
+            ragResult.matchedStocks,
+            ragResult.catalog
           );
 
           // If top product has a photo URL, send photo with caption. Telegram caps
-          // photo captions at 1024 chars, so long answers go as a separate message.
+          // photo captions at 1024 chars, so long answers go via multi-message sendLongMessage.
           if (
             ragResult.topProductPhoto &&
             ragResult.topProductPhoto.startsWith("http") &&
@@ -1041,7 +1269,7 @@ export default {
             if (ragResult.topProductPhoto && ragResult.topProductPhoto.startsWith("http")) {
               await bot.sendPhoto(chatId, ragResult.topProductPhoto);
             }
-            await bot.sendMessage(chatId, ragResult.answer, {
+            await bot.sendLongMessage(chatId, ragResult.answer, {
               parse_mode: "HTML",
               reply_markup: replyMarkup,
             });
@@ -1065,10 +1293,78 @@ export default {
         }
 
         const history = Array.isArray(body.history) ? body.history : [];
-        const result = await processRagQuery(query, env, history);
+        const catalogPage =
+          typeof body.page === "number" && body.page >= 1 ? Math.round(body.page) : 1;
+        const catalogPageSize =
+          typeof body.pageSize === "number" && body.pageSize >= 1
+            ? Math.min(200, Math.round(body.pageSize))
+            : 20;
+        const result = await processRagQuery(query, env, history, {
+          catalogPage,
+          catalogPageSize,
+          isTelegram: false,
+        });
         return json({ ok: true, query, ...result });
       } catch (err: any) {
         return json({ error: err.message }, 500);
+      }
+    }
+
+    // 3b. Unified Motif Catalog API (GET /api/motifs) — shared by Website pagination & full listing
+    if (url.pathname === "/api/motifs" && request.method === "GET") {
+      try {
+        const brand = normalizeBrandFilter(url.searchParams.get("brand") || "");
+        const q = (url.searchParams.get("q") || "").trim();
+        const allFlag = url.searchParams.get("all") === "1" || url.searchParams.get("all") === "true";
+        const stockMap = await getStockMap(env);
+
+        if (allFlag) {
+          // The full list is ~400 KB and ~24 ms of CPU to build, and the
+          // "Tampilkan Semua" button is one click away, so serve repeats from
+          // the edge cache. Keyed on brand+q; 5 min is well under how often
+          // the catalog (model.xlsx) actually changes.
+          const cache = (caches as any).default;
+          const cacheKey = new Request(
+            `https://catalog.internal/motifs?brand=${encodeURIComponent(brand)}&q=${encodeURIComponent(q)}`,
+            { method: "GET" }
+          );
+          const hit = cache ? await cache.match(cacheKey) : undefined;
+          if (hit) return hit;
+
+          const items = getAllCatalogMotifs({ brand, query: q, stockMap });
+          const res = json({
+            ok: true,
+            mode: q ? "search" : "all",
+            brand,
+            query: q,
+            page: 1,
+            pageSize: items.length,
+            totalPages: 1,
+            totalMotifs: items.length,
+            totalListings: (knowledgeBase as any).products.length,
+            items,
+          });
+          res.headers.set("Cache-Control", "public, max-age=300");
+          if (cache) ctx.waitUntil(cache.put(cacheKey, res.clone()));
+          return res;
+        }
+
+        const page = Math.max(1, parseInt(url.searchParams.get("page") || "1", 10) || 1);
+        const pageSize = Math.min(
+          200,
+          Math.max(1, parseInt(url.searchParams.get("pageSize") || "24", 10) || 24)
+        );
+        const catalog = listCatalogMotifsPage({
+          brand,
+          query: q,
+          page,
+          pageSize,
+          stockMap,
+          mode: q ? "search" : "all",
+        });
+        return json({ ok: true, ...catalog });
+      } catch (err: any) {
+        return json({ ok: false, error: err.message }, 500);
       }
     }
 
@@ -1180,6 +1476,7 @@ export default {
         lowStockModels: summary.lowModels,
         outOfStockModels: summary.outModels,
         totalProducts: (knowledgeBase as any).products.length,
+        totalUniqueMotifs: getTotalUniqueMotifCount(),
         totalRagDocuments:
           summary.totalModels + 1 + (knowledgeBase as any).products.length,
         promptCount: PROMPT_ENTRIES.length,
@@ -1321,6 +1618,106 @@ export default {
     }
 
     // 6c. Product confirmation & stock deduction from Web Chat
+    // 6b-1. Customer uploads their own artwork for a custom casing (public).
+    // Stored first, then attached to the order on checkout, so the preview can
+    // be shown before the buyer commits.
+    if (url.pathname === "/api/custom-designs" && request.method === "POST") {
+      try {
+        const form = await request.formData();
+        // Workers' FormData yields a File-like Blob; duck-type it because the
+        // Workers types do not expose `File` as a value.
+        const file = form.get("design") as unknown as
+          | { name?: string; type?: string; size: number; arrayBuffer(): Promise<ArrayBuffer> }
+          | null;
+        if (!file || typeof file !== "object" || typeof file.arrayBuffer !== "function" || !file.size) {
+          return json({ ok: false, error: "Pilih file gambar desain terlebih dahulu." }, 400);
+        }
+        const mime = String(file.type || "").toLowerCase();
+        if (!ALLOWED_DESIGN_MIME.includes(mime)) {
+          return json({ ok: false, error: "Format gambar harus PNG, JPG, atau WebP." }, 400);
+        }
+        if (file.size > MAX_DESIGN_BYTES) {
+          return json(
+            {
+              ok: false,
+              error: `Ukuran gambar maksimal ${Math.round(MAX_DESIGN_BYTES / (1024 * 1024))} MB. File kamu ${(file.size / (1024 * 1024)).toFixed(1)} MB.`,
+            },
+            413
+          );
+        }
+
+        const bytes = new Uint8Array(await file.arrayBuffer());
+        let binary = "";
+        for (let i = 0; i < bytes.length; i += 8192) {
+          binary += String.fromCharCode(...bytes.subarray(i, i + 8192));
+        }
+        const dataUrl = `data:${mime};base64,${btoa(binary)}`;
+
+        const design = await saveCustomDesign(env, {
+          source: "web",
+          fileName: file.name || "desain",
+          mimeType: mime,
+          byteSize: file.size,
+          dataUrl,
+        });
+
+        return json({
+          ok: true,
+          design: {
+            id: design.id,
+            file_name: design.file_name,
+            mime_type: design.mime_type,
+            byte_size: design.byte_size,
+            preview_url: `/api/custom-designs/${design.id}`,
+          },
+        });
+      } catch (err: any) {
+        return json({ ok: false, error: String(err?.message || err) }, 400);
+      }
+    }
+
+    // 6b-2. Serve an uploaded design image (used by the buyer preview and the
+    // admin monitor). Ids are 10 random chars, so they are unguessable links.
+    const designMatch = url.pathname.match(/^\/api\/custom-designs\/([A-Za-z0-9_]+)$/);
+    if (designMatch && request.method === "GET") {
+      const design = await getCustomDesign(env, designMatch[1]);
+      if (!design) {
+        return new Response("Not Found", { status: 404 });
+      }
+      // Telegram artwork lives on Telegram's CDN behind a short-lived path, so
+      // proxy it instead of duplicating the bytes into D1.
+      if (!design.data_url && design.telegram_file_id) {
+        if (!env.TELEGRAM_BOT_TOKEN) return new Response("Not Found", { status: 404 });
+        const fileUrl = await new TelegramBot(env.TELEGRAM_BOT_TOKEN).getFileUrl(
+          design.telegram_file_id
+        );
+        if (!fileUrl) return new Response("Not Found", { status: 404 });
+        const upstream = await fetch(fileUrl);
+        if (!upstream.ok) return new Response("Not Found", { status: 404 });
+        return new Response(upstream.body, {
+          headers: {
+            "Content-Type": upstream.headers.get("Content-Type") || design.mime_type || "image/jpeg",
+            "Cache-Control": "private, max-age=600",
+            "Content-Disposition": `inline; filename="${design.file_name || "desain"}"`,
+          },
+        });
+      }
+      if (!design.data_url) {
+        return new Response("Not Found", { status: 404 });
+      }
+      const comma = design.data_url.indexOf(",");
+      const binary = atob(design.data_url.slice(comma + 1));
+      const bytes = new Uint8Array(binary.length);
+      for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+      return new Response(bytes, {
+        headers: {
+          "Content-Type": design.mime_type || "image/png",
+          "Cache-Control": "private, max-age=3600",
+          "Content-Disposition": `inline; filename="${design.file_name || "desain"}"`,
+        },
+      });
+    }
+
     if (url.pathname === "/api/orders/confirm" && request.method === "POST") {
       try {
         const body: any = await request.json();
@@ -1349,9 +1746,43 @@ export default {
         const productSku = typeof body.productSku === "string" ? body.productSku.trim() : "";
         const catalogProduct =
           findProductByIdOrSku(productId) || findProductByIdOrSku(productSku);
-        const motif =
-          (typeof body.productMotif === "string" && body.productMotif.trim()) ||
-          (catalogProduct ? productMotif(catalogProduct.name) : "Casing Custom / Polos");
+
+        // Custom casing: the buyer sends their own artwork instead of picking a
+        // catalog motif, so the design must exist and the brief is required.
+        const isCustom = body.isCustom === true || body.isCustom === "true";
+        const designId = typeof body.designId === "string" ? body.designId.trim() : "";
+        const designBrief =
+          typeof body.designBrief === "string" ? body.designBrief.trim().slice(0, 500) : "";
+        let design = null;
+        if (isCustom) {
+          if (!designId) {
+            return json({ ok: false, error: "Unggah gambar desain kamu terlebih dahulu." }, 400);
+          }
+          design = await getCustomDesign(env, designId);
+          if (!design) {
+            return json(
+              { ok: false, error: "Gambar desain tidak ditemukan. Coba unggah ulang." },
+              400
+            );
+          }
+          if (design.order_id) {
+            return json(
+              { ok: false, error: "Gambar desain ini sudah dipakai di pesanan lain. Unggah ulang." },
+              409
+            );
+          }
+          if (designBrief.length < 5) {
+            return json(
+              { ok: false, error: "Tulis keterangan desain, misal posisi gambar atau warna tepi." },
+              400
+            );
+          }
+        }
+
+        const motif = isCustom
+          ? CUSTOM_MOTIF_LABEL
+          : (typeof body.productMotif === "string" && body.productMotif.trim()) ||
+            (catalogProduct ? productMotif(catalogProduct.name) : "Casing Custom / Polos");
         const customerName =
           typeof body.customerName === "string" ? body.customerName.trim().slice(0, 60) : "";
         const contact = typeof body.contact === "string" ? body.contact.trim().slice(0, 120) : "";
@@ -1384,13 +1815,15 @@ export default {
           customerName,
           contact,
           address,
-          productId: catalogProduct?.id || productId,
-          productSku: catalogProduct?.sku || productSku,
+          productId: isCustom ? "" : catalogProduct?.id || productId,
+          productSku: isCustom ? "" : catalogProduct?.sku || productSku,
           productMotif: motif,
-          productCover: catalogProduct?.cover || "",
+          productCover: isCustom ? "" : catalogProduct?.cover || "",
           model: resolved.model,
           quantity,
           note,
+          designId: isCustom ? designId : "",
+          designBrief: isCustom ? designBrief : "",
         });
 
         const adminIds = await adminChatIds(env);
@@ -1398,13 +1831,26 @@ export default {
           const bot = new TelegramBot(env.TELEGRAM_BOT_TOKEN);
           const text = webOrderAdminMessage(order, stockItem);
           const keyboard = webOrderAdminKeyboard(order);
+          // For a custom order the admin needs to see the artwork, so send the
+          // uploaded image as a separate photo with an absolute URL.
+          const designUrl =
+            isCustom && design ? `${url.origin}/api/custom-designs/${design.id}` : "";
           ctx.waitUntil(
             Promise.all(
-              adminIds.map((id) =>
-                bot.sendMessage(id, text, { parse_mode: "HTML", reply_markup: keyboard }).catch((e) =>
-                  console.warn("Admin order notify failed:", id, e)
-                )
-              )
+              adminIds.map(async (id) => {
+                try {
+                  await bot.sendMessage(id, text, { parse_mode: "HTML", reply_markup: keyboard });
+                  if (designUrl) {
+                    await bot.sendPhoto(
+                      id,
+                      designUrl,
+                      `Desain pelanggan untuk pesanan ${order.id}`
+                    );
+                  }
+                } catch (e) {
+                  console.warn("Admin order notify failed:", id, e);
+                }
+              })
             )
           );
         }

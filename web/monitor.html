@@ -449,6 +449,16 @@
               (o.contact ? ' · ' + contactLink(o.contact) : '') +
               (o.address ? '<div class="order-address">' + esc(o.address) + '</div>' : '') +
               (o.note ? '<div>Catatan: ' + esc(o.note) + '</div>' : '') +
+              (o.design_id ?
+                '<div class="order-design">' +
+                  '<a href="/api/custom-designs/' + esc(o.design_id) + '" target="_blank" rel="noopener">' +
+                    '<img src="/api/custom-designs/' + esc(o.design_id) + '" alt="Desain custom pesanan ' + esc(o.id) + '" width="64" height="64" loading="lazy">' +
+                  '</a>' +
+                  '<div><b>Casing Custom</b>' +
+                    (o.design_brief ? '<div>' + esc(o.design_brief) + '</div>' : '') +
+                    '<div class="order-design-id">' + esc(o.design_id) + '</div>' +
+                  '</div>' +
+                '</div>' : '') +
               (o.status === 'pending' && o.channel === 'web' ?
                 '<div class="order-actions">' +
                   '<button class="btn btn-primary btn-sm" type="button" data-order-action="approve" data-order-id="' + esc(o.id) + '">Setujui &amp; ambil stok</button>' +

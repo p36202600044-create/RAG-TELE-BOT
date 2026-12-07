@@ -10,6 +10,8 @@ import {
   stockUpdatedMessage,
   stockQuickKeyboard,
   ragReplyKeyboard,
+  catalogPaginationKeyboard,
+  buildAllMotifChunks,
   orderModelPickerMessage,
   orderModelPickerKeyboard,
   orderConfirmationMessage,
@@ -19,7 +21,16 @@ import {
   parseStockCommandArgs,
 } from "../src/telegram-text";
 import { resolveStockModel } from "../src/stock";
-import { findMatchingStock, findProductByIdOrSku, toSelectableProduct } from "../src/rag";
+import {
+  findMatchingStock,
+  findProductByIdOrSku,
+  formatCatalogPageAnswer,
+  getAllCatalogMotifs,
+  listCatalogMotifsPage,
+  toSelectableProduct,
+  extractMotifTokens,
+  canonicalCatalogQuery,
+} from "../src/rag";
 
 const EMOJI = /[\u{1F000}-\u{1FAFF}\u2600-\u27BF]/gu;
 const ALLOWED_TAGS = /<\/?(b|i|u|s|code|pre|a)(\s[^>]*)?>/g;
@@ -116,6 +127,8 @@ const sampleOrder: ProductOrder = {
   customer_name: "",
   contact: "",
   address: "",
+  design_id: "",
+  design_brief: "",
   status: "pending",
   previous_stock: 42,
   new_stock: 40,
@@ -170,6 +183,59 @@ const m1 = findMatchingStock("Stok iPhone 15 Pro Max", stockMap);
 assertEq("findMatchingStock exact single 15 Pro Max", m1.map((s) => s.model).join(","), "iPhone 15 Pro Max");
 const m2 = findMatchingStock("Berapa stok iPhone 11 dan 13?", stockMap);
 assertEq("findMatchingStock two models (11 & 13)", m2.map((s) => s.model).sort().join(","), "iPhone 11,iPhone 13");
+
+// Full motif catalog & multi-message Telegram chunk checks
+const catPage1 = listCatalogMotifsPage({ page: 1, pageSize: 25, stockMap });
+check("/motif page 1", formatCatalogPageAnswer(catPage1, [], { isTelegram: true }));
+checkKeyboard("catalogPaginationKeyboard", catalogPaginationKeyboard(catPage1));
+
+const allMotifs = getAllCatalogMotifs({ stockMap });
+const uniqueAllIds = new Set(allMotifs.map((m) => m.motifId));
+assertEq("all catalog motifs deduplicated", allMotifs.length, uniqueAllIds.size);
+const allChunks = buildAllMotifChunks(allMotifs, "", "", 3750);
+let chunkMotifLines = 0;
+for (let i = 0; i < allChunks.length; i++) {
+  check(`all motifs chunk ${i + 1}/${allChunks.length}`, allChunks[i]);
+  chunkMotifLines += allChunks[i].split("\n").filter((l) => /^\d+\.\s+<b>/.test(l)).length;
+}
+assertEq("all unique motifs present across Telegram chunks", chunkMotifLines, allMotifs.length);
+
+// Retrieval regressions found in the audit.
+
+// 1. Whole-word matching: "one" used to match the "one" inside "iPhone", so a
+//    motif search returned a third of the catalog.
+const onePiece = listCatalogMotifsPage({
+  query: "casing one piece untuk iphone 16",
+  pageSize: 25,
+  stockMap,
+});
+assertEq(
+  "motif search stays focused (one piece < 60 motif)",
+  onePiece.totalMotifs > 0 && onePiece.totalMotifs < 60,
+  true
+);
+
+// 2. Telegram pagination: the button only carries a canonicalised query, so
+//    page 1 and page 2 must count the same motifs.
+const longQuery = "casing motif kawaii anime chibi cute girl pastel aesthetic";
+const longTheme = extractMotifTokens(longQuery).join(" ");
+const longPage1 = listCatalogMotifsPage({ query: longTheme, page: 1, pageSize: 25, stockMap });
+const longPage2 = listCatalogMotifsPage({
+  query: canonicalCatalogQuery(longTheme),
+  page: 2,
+  pageSize: 25,
+  stockMap,
+});
+assertEq(
+  "long query: page 1 and page 2 report the same total",
+  longPage1.totalMotifs,
+  longPage2.totalMotifs
+);
+
+// 3. /pilih must refuse instead of guessing when only a device is named.
+for (const deviceOnly of ["iPhone 16", "iphone 15 pro", "Samsung S24"]) {
+  assertEq(`/pilih "${deviceOnly}" tidak punya kata motif`, extractMotifTokens(deviceOnly).length, 0);
+}
 
 if (failures > 0) {
   console.error(`\n${failures} pemeriksaan gagal.`);
